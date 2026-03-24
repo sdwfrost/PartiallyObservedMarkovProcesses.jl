@@ -1,0 +1,1456 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.9.28">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+<meta name="author" content="">
+
+<title>Case Study: Pertussis in Massachusetts – PartiallyObservedMarkovProcesses.jl Vignettes</title>
+<style>
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+</style>
+
+
+<script src="../site_libs/quarto-nav/quarto-nav.js"></script>
+<script src="../site_libs/quarto-nav/headroom.min.js"></script>
+<script src="../site_libs/clipboard/clipboard.min.js"></script>
+<script src="../site_libs/quarto-search/autocomplete.umd.js"></script>
+<script src="../site_libs/quarto-search/fuse.min.js"></script>
+<script src="../site_libs/quarto-search/quarto-search.js"></script>
+<meta name="quarto:offset" content="../">
+<script src="../site_libs/quarto-html/quarto.js" type="module"></script>
+<script src="../site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="../site_libs/quarto-html/popper.min.js"></script>
+<script src="../site_libs/quarto-html/tippy.umd.min.js"></script>
+<script src="../site_libs/quarto-html/anchor.min.js"></script>
+<link href="../site_libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="../site_libs/quarto-html/quarto-syntax-highlighting-1d541e707deb911ee702dcbe28eecf08.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="../site_libs/bootstrap/bootstrap.min.js"></script>
+<link href="../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="../site_libs/bootstrap/bootstrap-09bcd2438ddda8166a810b4ec224e0a2.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<script id="quarto-search-options" type="application/json">{
+  "location": "navbar",
+  "copy-button": false,
+  "collapse-after": 3,
+  "panel-placement": "end",
+  "type": "overlay",
+  "limit": 50,
+  "keyboard-shortcut": [
+    "f",
+    "/",
+    "s"
+  ],
+  "show-item-context": false,
+  "language": {
+    "search-no-results-text": "No results",
+    "search-matching-documents-text": "matching documents",
+    "search-copy-link-title": "Copy link to search",
+    "search-hide-matches-text": "Hide additional matches",
+    "search-more-match-text": "more match in this document",
+    "search-more-matches-text": "more matches in this document",
+    "search-clear-button-title": "Clear",
+    "search-text-placeholder": "",
+    "search-detached-cancel-button-title": "Cancel",
+    "search-submit-button-title": "Submit",
+    "search-label": "Search"
+  }
+}</script>
+
+  <script src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6"></script>
+  <script defer="" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml-full.js" type="text/javascript"></script>
+
+<script type="text/javascript">
+const typesetMath = (el) => {
+  if (window.MathJax) {
+    // MathJax Typeset
+    window.MathJax.typeset([el]);
+  } else if (window.katex) {
+    // KaTeX Render
+    var mathElements = el.getElementsByClassName("math");
+    var macros = [];
+    for (var i = 0; i < mathElements.length; i++) {
+      var texText = mathElements[i].firstChild;
+      if (mathElements[i].tagName == "SPAN" && texText && texText.data) {
+        window.katex.render(texText.data, mathElements[i], {
+          displayMode: mathElements[i].classList.contains('display'),
+          throwOnError: false,
+          macros: macros,
+          fleqn: false
+        });
+      }
+    }
+  }
+}
+window.Quarto = {
+  typesetMath
+};
+</script>
+
+</head>
+
+<body class="nav-fixed quarto-light">
+
+<div id="quarto-search-results"></div>
+  <header id="quarto-header" class="headroom fixed-top">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark">
+      <div class="navbar-container container-fluid">
+      <div class="navbar-brand-container mx-auto">
+    <a class="navbar-brand" href="../index.html">
+    <span class="navbar-title">PartiallyObservedMarkovProcesses.jl Vignettes</span>
+    </a>
+  </div>
+            <div id="quarto-search" class="" title="Search"></div>
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" role="menu" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+  <span class="navbar-toggler-icon"></span>
+</button>
+          <div class="collapse navbar-collapse" id="navbarCollapse">
+            <ul class="navbar-nav navbar-nav-scroll me-auto">
+  <li class="nav-item">
+    <a class="nav-link" href="../../index.html"> 
+<span class="menu-text">API Docs</span></a>
+  </li>  
+  <li class="nav-item dropdown ">
+    <a class="nav-link dropdown-toggle" href="#" id="nav-menu-julia" role="link" data-bs-toggle="dropdown" aria-expanded="false">
+ <span class="menu-text">Julia</span>
+    </a>
+    <ul class="dropdown-menu" aria-labelledby="nav-menu-julia">    
+        <li>
+    <a class="dropdown-item" href="../01_getting_started/01_getting_started.html">
+ <span class="dropdown-text">1. Getting Started</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../02_simulation/02_simulation.html">
+ <span class="dropdown-text">2. Stochastic Simulation</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../03_particle_filter/03_particle_filter.html">
+ <span class="dropdown-text">3. Particle Filtering</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../04_mif2/04_mif2.html">
+ <span class="dropdown-text">4. Iterated Filtering (MIF2)</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../05_bayesian/05_bayesian.html">
+ <span class="dropdown-text">5. Bayesian Inference</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../06_advanced/06_advanced.html">
+ <span class="dropdown-text">6. Advanced Methods</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../07_ebola/07_ebola.html">
+ <span class="dropdown-text">7. Case Study: Ebola</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../08_measles/08_measles.html">
+ <span class="dropdown-text">8. Case Study: Measles</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../09_sir/09_sir.html">
+ <span class="dropdown-text">9. Case Study: SIR</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../10_rotavirus/10_rotavirus.html">
+ <span class="dropdown-text">10. Case Study: Rotavirus</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../11_pertussis/11_pertussis.html">
+ <span class="dropdown-text">11. Case Study: Pertussis</span></a>
+  </li>  
+    </ul>
+  </li>
+  <li class="nav-item dropdown ">
+    <a class="nav-link dropdown-toggle" href="#" id="nav-menu-r" role="link" data-bs-toggle="dropdown" aria-expanded="false">
+ <span class="menu-text">R</span>
+    </a>
+    <ul class="dropdown-menu" aria-labelledby="nav-menu-r">    
+        <li>
+    <a class="dropdown-item" href="../01_getting_started/R/01_getting_started.html">
+ <span class="dropdown-text">1. Getting Started</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../02_simulation/R/02_simulation.html">
+ <span class="dropdown-text">2. Stochastic Simulation</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../03_particle_filter/R/03_particle_filter.html">
+ <span class="dropdown-text">3. Particle Filtering</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../04_mif2/R/04_mif2.html">
+ <span class="dropdown-text">4. Iterated Filtering (MIF2)</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../05_bayesian/R/05_bayesian.html">
+ <span class="dropdown-text">5. Bayesian Inference</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../06_advanced/R/06_advanced.html">
+ <span class="dropdown-text">6. Advanced Methods</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../07_ebola/R/07_ebola.html">
+ <span class="dropdown-text">7. Case Study: Ebola</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../08_measles/R/08_measles.html">
+ <span class="dropdown-text">8. Case Study: Measles</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../09_sir/R/09_sir.html">
+ <span class="dropdown-text">9. Case Study: SIR</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../10_rotavirus/R/10_rotavirus.html">
+ <span class="dropdown-text">10. Case Study: Rotavirus</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../11_pertussis/R/11_pertussis.html">
+ <span class="dropdown-text">11. Case Study: Pertussis</span></a>
+  </li>  
+    </ul>
+  </li>
+</ul>
+          </div> <!-- /navcollapse -->
+            <div class="quarto-navbar-tools">
+</div>
+      </div> <!-- /container-fluid -->
+    </nav>
+</header>
+<!-- content -->
+<div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-article page-navbar">
+<!-- sidebar -->
+<!-- margin-sidebar -->
+    <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
+        <nav id="TOC" role="doc-toc" class="toc-active">
+    <h2 id="toc-title">On this page</h2>
+   
+  <ul>
+  <li><a href="#introduction" id="toc-introduction" class="nav-link active" data-scroll-target="#introduction"><span class="header-section-number">1</span> Introduction</a></li>
+  <li><a href="#data" id="toc-data" class="nav-link" data-scroll-target="#data"><span class="header-section-number">2</span> Data</a></li>
+  <li><a href="#model" id="toc-model" class="nav-link" data-scroll-target="#model"><span class="header-section-number">3</span> Model</a>
+  <ul class="collapse">
+  <li><a href="#compartmental-structure" id="toc-compartmental-structure" class="nav-link" data-scroll-target="#compartmental-structure"><span class="header-section-number">3.1</span> Compartmental Structure</a></li>
+  <li><a href="#contact-matrix-and-force-of-infection" id="toc-contact-matrix-and-force-of-infection" class="nav-link" data-scroll-target="#contact-matrix-and-force-of-infection"><span class="header-section-number">3.2</span> Contact Matrix and Force of Infection</a></li>
+  <li><a href="#measurement-model" id="toc-measurement-model" class="nav-link" data-scroll-target="#measurement-model"><span class="header-section-number">3.3</span> Measurement Model</a></li>
+  <li><a href="#model-variants" id="toc-model-variants" class="nav-link" data-scroll-target="#model-variants"><span class="header-section-number">3.4</span> Model Variants</a></li>
+  </ul></li>
+  <li><a href="#pomp-object" id="toc-pomp-object" class="nav-link" data-scroll-target="#pomp-object"><span class="header-section-number">4</span> POMP Object</a>
+  <ul class="collapse">
+  <li><a href="#helper-functions" id="toc-helper-functions" class="nav-link" data-scroll-target="#helper-functions"><span class="header-section-number">4.1</span> Helper Functions</a></li>
+  <li><a href="#setup-covariates" id="toc-setup-covariates" class="nav-link" data-scroll-target="#setup-covariates"><span class="header-section-number">4.2</span> Setup Covariates</a></li>
+  <li><a href="#load-mle-parameters" id="toc-load-mle-parameters" class="nav-link" data-scroll-target="#load-mle-parameters"><span class="header-section-number">4.3</span> Load MLE Parameters</a></li>
+  <li><a href="#initial-conditions" id="toc-initial-conditions" class="nav-link" data-scroll-target="#initial-conditions"><span class="header-section-number">4.4</span> Initial Conditions</a></li>
+  <li><a href="#stochastic-process-euler-step" id="toc-stochastic-process-euler-step" class="nav-link" data-scroll-target="#stochastic-process-euler-step"><span class="header-section-number">4.5</span> Stochastic Process (Euler Step)</a></li>
+  <li><a href="#measurement-model-1" id="toc-measurement-model-1" class="nav-link" data-scroll-target="#measurement-model-1"><span class="header-section-number">4.6</span> Measurement Model</a></li>
+  <li><a href="#build-pomp-object" id="toc-build-pomp-object" class="nav-link" data-scroll-target="#build-pomp-object"><span class="header-section-number">4.7</span> Build POMP Object</a></li>
+  </ul></li>
+  <li><a href="#trajectory-matching-deterministic" id="toc-trajectory-matching-deterministic" class="nav-link" data-scroll-target="#trajectory-matching-deterministic"><span class="header-section-number">5</span> Trajectory Matching (Deterministic)</a>
+  <ul class="collapse">
+  <li><a href="#simulation-at-the-deterministic-mle" id="toc-simulation-at-the-deterministic-mle" class="nav-link" data-scroll-target="#simulation-at-the-deterministic-mle"><span class="header-section-number">5.1</span> Simulation at the Deterministic MLE</a></li>
+  <li><a href="#particle-filter-at-the-mle" id="toc-particle-filter-at-the-mle" class="nav-link" data-scroll-target="#particle-filter-at-the-mle"><span class="header-section-number">5.2</span> Particle Filter at the MLE</a></li>
+  </ul></li>
+  <li><a href="#mif2-stochastic" id="toc-mif2-stochastic" class="nav-link" data-scroll-target="#mif2-stochastic"><span class="header-section-number">6</span> MIF2 (Stochastic)</a>
+  <ul class="collapse">
+  <li><a href="#quick-mif2-demo" id="toc-quick-mif2-demo" class="nav-link" data-scroll-target="#quick-mif2-demo"><span class="header-section-number">6.1</span> Quick MIF2 Demo</a></li>
+  <li><a href="#particle-filter-at-stochastic-mle" id="toc-particle-filter-at-stochastic-mle" class="nav-link" data-scroll-target="#particle-filter-at-stochastic-mle"><span class="header-section-number">6.2</span> Particle Filter at Stochastic MLE</a></li>
+  </ul></li>
+  <li><a href="#simulations-at-the-mle" id="toc-simulations-at-the-mle" class="nav-link" data-scroll-target="#simulations-at-the-mle"><span class="header-section-number">7</span> Simulations at the MLE</a></li>
+  <li><a href="#summary" id="toc-summary" class="nav-link" data-scroll-target="#summary"><span class="header-section-number">8</span> Summary</a></li>
+  <li><a href="#exercises" id="toc-exercises" class="nav-link" data-scroll-target="#exercises"><span class="header-section-number">9</span> Exercises</a></li>
+  <li><a href="#benchmarks" id="toc-benchmarks" class="nav-link" data-scroll-target="#benchmarks"><span class="header-section-number">10</span> Benchmarks</a></li>
+  </ul>
+<div class="quarto-alternate-formats"><h2>Other Formats</h2><ul><li><a href="11_pertussis.md"><i class="bi bi-file-code"></i>Github (GFM)</a></li><li><a href="11_pertussis.pdf"><i class="bi bi-file-pdf"></i>PDF</a></li></ul></div></nav>
+    </div>
+<!-- main -->
+<main class="content" id="quarto-document-content">
+
+<header id="title-block-header" class="quarto-title-block default">
+<div class="quarto-title">
+<h1 class="title">Case Study: Pertussis in Massachusetts</h1>
+<p class="subtitle lead">Using PartiallyObservedMarkovProcesses.jl</p>
+</div>
+
+
+
+<div class="quarto-title-meta">
+
+    
+  
+    
+  </div>
+  
+
+
+</header>
+
+
+<section id="introduction" class="level2" data-number="1">
+<h2 data-number="1" class="anchored" data-anchor-id="introduction"><span class="header-section-number">1</span> Introduction</h2>
+<p>Pertussis (whooping cough) exhibited a dramatic resurgence in Massachusetts and other US states following the introduction of acellular pertussis (aP) vaccines in the mid-1990s. Domenech de Cellès et al.&nbsp;(2018, <em>Science Translational Medicine</em>) investigated this “honeymoon period” hypothesis using an age-structured transmission model fitted to 16 years of monthly case reports.</p>
+<p>This case study demonstrates:</p>
+<ol type="1">
+<li>Building a complex <strong>age-structured VSEIR2 model</strong> with 17 age groups (170 state variables) using pure Julia functions.</li>
+<li>Incorporating <strong>vaccination dynamics</strong> (primary course + preschool booster) with a wP-to-aP switch.</li>
+<li><strong>Trajectory matching</strong> (deterministic MLE) for rapid parameter estimation.</li>
+<li><strong>MIF2</strong> (stochastic MLE) for full likelihood-based inference.</li>
+<li><strong>Model comparison</strong> across 4 competing hypotheses for vaccine immunity loss.</li>
+</ol>
+</section>
+<section id="data" class="level2" data-number="2">
+<h2 data-number="2" class="anchored" data-anchor-id="data"><span class="header-section-number">2</span> Data</h2>
+<pre class="{julia}"><code>#| output: false
+using PartiallyObservedMarkovProcesses
+using Distributions
+using DataFrames
+using CSV
+using Random
+using Statistics
+using TidierPlots
+using Interpolations
+
+Random.seed!(594709947)</code></pre>
+<p>We use 192 monthly observations of pertussis cases in Massachusetts from 1990 to 2005, aggregated into 7 age groups.</p>
+<pre class="{julia}"><code>dat = CSV.read("data/pertussis_data.csv", DataFrame)
+first(dat, 10)</code></pre>
+<pre class="{julia}"><code>#| fig-format: png
+dat.total = dat.age_0_1 .+ dat.age_1_5 .+ dat.age_5_10 .+ dat.age_10_15 .+
+            dat.age_15_20 .+ dat.age_20_40 .+ dat.age_40p
+
+ggplot(dat, aes(x = :time, y = :total)) +
+    geom_line(color = :steelblue) +
+    labs(x = "Year", y = "Monthly cases (all ages)",
+         title = "Pertussis in Massachusetts, 1990-2005") +
+    theme_minimal()</code></pre>
+<pre class="{julia}"><code>#| output: false
+dat_long = vcat(
+    [DataFrame(time = dat.time, cases = dat[!, col],
+               age_group = fill(lab, nrow(dat)))
+     for (col, lab) in zip(
+         [:age_0_1, :age_1_5, :age_5_10, :age_10_15, :age_15_20, :age_20_40, :age_40p],
+         ["[0,1)", "[1,5)", "[5,10)", "[10,15)", "[15,20)", "[20,40)", "40+"]
+     )]...
+);</code></pre>
+<pre class="{julia}"><code>#| fig-format: png
+ggplot(dat_long, aes(x = :time, y = :cases)) +
+    geom_line(color = :steelblue) +
+    facet_wrap(:age_group, scales = :free_y, ncol = 2) +
+    labs(x = "Year", y = "Monthly cases") +
+    theme_minimal()</code></pre>
+<p>The data show a characteristic shift in age distribution over time, with increasing case counts in adolescents and adults—consistent with waning vaccine-derived immunity.</p>
+</section>
+<section id="model" class="level2" data-number="3">
+<h2 data-number="3" class="anchored" data-anchor-id="model"><span class="header-section-number">3</span> Model</h2>
+<section id="compartmental-structure" class="level3" data-number="3.1">
+<h3 data-number="3.1" class="anchored" data-anchor-id="compartmental-structure"><span class="header-section-number">3.1</span> Compartmental Structure</h3>
+<p>The model tracks 10 compartments per age group:</p>
+<ul>
+<li><strong>V</strong>: Vaccinated (immune via vaccination)</li>
+<li><strong>S1</strong>: Primary susceptible (never infected)</li>
+<li><strong>E1</strong>: Primary exposed (latent, first infection)</li>
+<li><strong>I1</strong>: Primary infected (infectious, first infection)</li>
+<li><strong>S2</strong>: Secondary susceptible (previously infected or waned)</li>
+<li><strong>E2</strong>: Secondary exposed (latent, repeat infection)</li>
+<li><strong>I2</strong>: Secondary infected (infectious, repeat infection)</li>
+<li><strong>R</strong>: Recovered (immune via infection)</li>
+<li><strong>C1, C2</strong>: Accumulator variables for primary and secondary cases</li>
+</ul>
+<p>With 17 age groups, this gives 170 state variables.</p>
+<p>The 17 model age groups are: [0,4mo), [4mo,1y), [1,5), [5,10), [10,15), [15,20), [20,25), [25,30), [30,35), [35,40), [40,45), [45,50), [50,55), [55,60), [60,65), [65,70), [70,75).</p>
+</section>
+<section id="contact-matrix-and-force-of-infection" class="level3" data-number="3.2">
+<h3 data-number="3.2" class="anchored" data-anchor-id="contact-matrix-and-force-of-infection"><span class="header-section-number">3.2</span> Contact Matrix and Force of Infection</h3>
+<pre class="{julia}"><code>CR = Matrix(CSV.read("data/pertussis_contact_matrix.csv", DataFrame))
+println("Contact matrix: ", size(CR))</code></pre>
+<p>The force of infection for age group <span class="math inline">\(i\)</span> is: <span class="math display">\[\lambda_i = q_{1,i} \sum_{j=1}^{15} q_{2,j} \, C^\text{seas}_{ij} \frac{I_{1,j}^* + \theta \, I_{2,j}^* + \iota}{N_j^*}\]</span></p>
+</section>
+<section id="measurement-model" class="level3" data-number="3.3">
+<h3 data-number="3.3" class="anchored" data-anchor-id="measurement-model"><span class="header-section-number">3.3</span> Measurement Model</h3>
+<p>The 17 model age groups are aggregated into 7 data age groups. With <code>model_rho=51</code>, there are 5 age-specific reporting probabilities. Observed cases follow a negative binomial distribution.</p>
+</section>
+<section id="model-variants" class="level3" data-number="3.4">
+<h3 data-number="3.4" class="anchored" data-anchor-id="model-variants"><span class="header-section-number">3.4</span> Model Variants</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 20%">
+<col style="width: 20%">
+<col style="width: 20%">
+<col style="width: 20%">
+<col style="width: 20%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Model</th>
+<th><span class="math inline">\(\alpha_V\)</span> (waning)</th>
+<th><span class="math inline">\(\epsilon_V\)</span> (leaky)</th>
+<th><span class="math inline">\(\theta\)</span> (secondary)</th>
+<th><span class="math inline">\(\rho_2\)</span> (sec.&nbsp;reporting)</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>No-loss (SIR)</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+<td>0</td>
+</tr>
+<tr class="even">
+<td>Waning (WV)</td>
+<td>estimated</td>
+<td>0</td>
+<td>estimated</td>
+<td>estimated</td>
+</tr>
+<tr class="odd">
+<td>Leaky (LV)</td>
+<td>0</td>
+<td>estimated</td>
+<td>estimated</td>
+<td>estimated</td>
+</tr>
+<tr class="even">
+<td>WV+LV</td>
+<td>estimated</td>
+<td>estimated</td>
+<td>estimated</td>
+<td>estimated</td>
+</tr>
+</tbody>
+</table>
+</section>
+</section>
+<section id="pomp-object" class="level2" data-number="4">
+<h2 data-number="4" class="anchored" data-anchor-id="pomp-object"><span class="header-section-number">4</span> POMP Object</h2>
+<section id="helper-functions" class="level3" data-number="4.1">
+<h3 data-number="4.1" class="anchored" data-anchor-id="helper-functions"><span class="header-section-number">4.1</span> Helper Functions</h3>
+<pre class="{julia}"><code>#| output: false
+const NAGES = 17
+const NAGES_CMAT = 15
+const NSEAS = 3
+
+function extract_age_vector(kw, prefix, n)
+    [Float64(kw[Symbol("$(prefix)_$i")]) for i in 1:n]
+end
+
+function age_vector_to_nt(prefix, vals)
+    NamedTuple{Tuple(Symbol("$(prefix)_$i") for i in 1:length(vals))}(Tuple(vals))
+end
+
+function reulermultinom(size, rates, dt)
+    n = length(rates)
+    trans = zeros(Float64, n)
+    remaining = round(Int, max(size, 0))
+    for i in 1:n
+        remaining &lt;= 0 &amp;&amp; break
+        p = clamp(1.0 - exp(-rates[i] * dt), 0.0, 1.0)
+        draw = rand(Binomial(remaining, p))
+        trans[i] = Float64(draw)
+        remaining -= draw
+    end
+    return trans
+end</code></pre>
+</section>
+<section id="setup-covariates" class="level3" data-number="4.2">
+<h3 data-number="4.2" class="anchored" data-anchor-id="setup-covariates"><span class="header-section-number">4.2</span> Setup Covariates</h3>
+<pre class="{julia}"><code>#| output: false
+covars_df = CSV.read("data/pertussis_covars.csv", DataFrame)
+
+# Shift time relative to 1990
+covars_t = covars_df.time .- 1990.0
+
+# Build interpolators
+births_itp = linear_interpolation(covars_t, Float64.(covars_df.births),
+                                   extrapolation_bc = Flat())
+mu_itps = [linear_interpolation(covars_t, Float64.(covars_df[!, "mu$i"]),
+                                 extrapolation_bc = Flat()) for i in 1:NAGES]
+seas_itps = [linear_interpolation(covars_t, Float64.(covars_df[!, "seas$i"]),
+                                   extrapolation_bc = Flat()) for i in 1:NSEAS]
+
+userdata = (; births = births_itp, mu = mu_itps, seas = seas_itps, CR = CR)
+println("Covariates loaded: ", length(covars_t), " time points")</code></pre>
+</section>
+<section id="load-mle-parameters" class="level3" data-number="4.3">
+<h3 data-number="4.3" class="anchored" data-anchor-id="load-mle-parameters"><span class="header-section-number">4.3</span> Load MLE Parameters</h3>
+<pre class="{julia}"><code>#| output: false
+function load_mle(filename)
+    df = CSV.read(filename, DataFrame)
+    nms = [replace(n, "-" =&gt; "_") for n in df.param]
+    NamedTuple{Tuple(Symbol.(nms))}(Tuple(Float64.(df.value)))
+end
+
+theta_det = load_mle("data/pertussis_mle_det.csv")
+theta_sto = load_mle("data/pertussis_mle_sto.csv")
+println("Loaded ", length(theta_det), " deterministic params, ",
+        length(theta_sto), " stochastic params")</code></pre>
+</section>
+<section id="initial-conditions" class="level3" data-number="4.4">
+<h3 data-number="4.4" class="anchored" data-anchor-id="initial-conditions"><span class="header-section-number">4.4</span> Initial Conditions</h3>
+<pre class="{julia}"><code>#| output: false
+function pertussis_rinit(; kwargs...)
+    kw = kwargs
+    # Build vectors in consistent order matching pertussis_step return
+    V  = zeros(Float64, NAGES)
+    S1 = zeros(Float64, NAGES)
+    E1 = zeros(Float64, NAGES)
+    I1 = zeros(Float64, NAGES)
+    S2 = zeros(Float64, NAGES)
+    E2 = zeros(Float64, NAGES)
+    I2 = zeros(Float64, NAGES)
+    R  = zeros(Float64, NAGES)
+    C1 = zeros(Float64, NAGES)
+    C2 = zeros(Float64, NAGES)
+    for j in 1:NAGES
+        N_j = Float64(kw[Symbol("N$j")])
+        for (vec, prefix) in [(V, "V"), (S1, "S1"), (E1, "E1"), (I1, "I1"),
+                               (S2, "S2"), (E2, "E2"), (I2, "I2"), (R, "R")]
+            frac = Float64(kw[Symbol("$(prefix)_$(j)_0")])
+            vec[j] = Float64(round(Int, frac * N_j))
+        end
+    end
+    return merge(
+        age_vector_to_nt("V",  V),  age_vector_to_nt("S1", S1),
+        age_vector_to_nt("E1", E1), age_vector_to_nt("I1", I1),
+        age_vector_to_nt("S2", S2), age_vector_to_nt("E2", E2),
+        age_vector_to_nt("I2", I2), age_vector_to_nt("R",  R),
+        age_vector_to_nt("C1", C1), age_vector_to_nt("C2", C2),
+    )
+end</code></pre>
+</section>
+<section id="stochastic-process-euler-step" class="level3" data-number="4.5">
+<h3 data-number="4.5" class="anchored" data-anchor-id="stochastic-process-euler-step"><span class="header-section-number">4.5</span> Stochastic Process (Euler Step)</h3>
+<pre class="{julia}"><code>#| output: false
+function pertussis_step(; t, dt, births, mu, seas, CR, kwargs...)
+    kw = kwargs
+
+    # Extract state vectors
+    V  = extract_age_vector(kw, "V",  NAGES)
+    S1 = extract_age_vector(kw, "S1", NAGES)
+    E1 = extract_age_vector(kw, "E1", NAGES)
+    I1 = extract_age_vector(kw, "I1", NAGES)
+    S2 = extract_age_vector(kw, "S2", NAGES)
+    E2 = extract_age_vector(kw, "E2", NAGES)
+    I2 = extract_age_vector(kw, "I2", NAGES)
+    R  = extract_age_vector(kw, "R",  NAGES)
+    C1 = extract_age_vector(kw, "C1", NAGES)
+    C2 = extract_age_vector(kw, "C2", NAGES)
+
+    # Clamp negatives
+    V  .= max.(V, 0.0); S1 .= max.(S1, 0.0); E1 .= max.(E1, 0.0); I1 .= max.(I1, 0.0)
+    S2 .= max.(S2, 0.0); E2 .= max.(E2, 0.0); I2 .= max.(I2, 0.0); R  .= max.(R, 0.0)
+
+    # Extract parameters
+    sigma_p   = Float64(kw[:sigma])
+    gamma_p   = Float64(kw[:gamma])
+    theta_p   = Float64(kw[:theta])
+    iota_p    = Float64(kw[:iota])
+    alphaV_p  = Float64(kw[:alphaV])
+    alphaI_p  = Float64(kw[:alphaI])
+    epsilonV_p = Float64(kw[:epsilonV])
+    epsilonI_p = Float64(kw[:epsilonI])
+    epsA_p    = Float64(kw[:epsA])
+    v1_p      = Float64(kw[:v1])
+    v2_p      = Float64(kw[:v2])
+    t0_p      = Float64(kw[:t0])
+    t1_p      = Float64(kw[:t1])
+
+    delta = [Float64(kw[Symbol("delta$i")]) for i in 1:NAGES]
+    N_pop = [Float64(kw[Symbol("N$i")]) for i in 1:NAGES]
+    q1_raw = [Float64(kw[Symbol("q1_$i")]) for i in 1:NAGES]
+    q2_raw = [Float64(kw[Symbol("q2_$i")]) for i in 1:NAGES]
+    omegaC = [Float64(kw[Symbol("omegaC$i")]) for i in 1:NSEAS]
+    omegaT = [Float64(kw[Symbol("omegaT$i")]) for i in 1:NSEAS]
+
+    time_switch = 1996.75 - 1990.0
+    tstart_boost = 1967.0 - 1990.0
+
+    # Vaccine coverage
+    v1_t = t &lt; t0_p ? 0.0 : (t &lt; t1_p ? v1_p * (t - t0_p) / (t1_p - t0_p) : v1_p)
+    v2_t = if tstart_boost &gt;= t1_p
+        t &lt; tstart_boost ? 0.0 : v2_p
+    else
+        t &lt; tstart_boost ? 0.0 : (t &lt; t1_p ? v2_p * (t - t0_p) / (t1_p - t0_p) : v2_p)
+    end
+    v2_t_corr = epsA_p * v1_t / (epsA_p * v1_t + 1.0 - v1_t + 1e-10) * v2_t
+
+    # Interpolate covariates
+    births_t = births(t)
+    mu_t = [mu[i](t) for i in 1:NAGES]
+    seas_t = [seas[i](t) for i in 1:NSEAS]
+
+    # Total population
+    N_vec = V .+ S1 .+ E1 .+ I1 .+ S2 .+ E2 .+ I2 .+ R
+
+    # Contact matrix with seasonality
+    Cseas = copy(CR)
+    seas_multC = sum(omegaC[i] * seas_t[i] for i in 1:NSEAS-1) -
+                 sum(omegaC[1:NSEAS-1]) * seas_t[NSEAS]
+    seas_multT = sum(omegaT[i] * seas_t[i] for i in 1:NSEAS-1) -
+                 sum(omegaT[1:NSEAS-1]) * seas_t[NSEAS]
+    Cseas[2, 2] *= exp(seas_multC)  # 5-10y (1-indexed contact group 2)
+    Cseas[3, 3] *= exp(seas_multT)  # 10-15y
+    Cseas[4, 4] *= exp(seas_multT)  # 15-20y
+
+    # Augmented contact matrix (17x15): first 3 model ages use CM row 1
+    Cseas_aug = zeros(NAGES, NAGES_CMAT)
+    for i in 1:NAGES, j in 1:NAGES_CMAT
+        Cseas_aug[i, j] = i &lt;= 3 ? Cseas[1, j] : Cseas[i - 2, j]
+    end
+
+    # Aggregate infected for contact-matrix age groups
+    I1_tilde = zeros(NAGES_CMAT); I2_tilde = zeros(NAGES_CMAT); N_tilde = zeros(NAGES_CMAT)
+    I1_tilde[1] = I1[1] + I1[2] + I1[3]
+    I2_tilde[1] = I2[1] + I2[2] + I2[3]
+    N_tilde[1]  = N_vec[1] + N_vec[2] + N_vec[3]
+    for i in 2:NAGES_CMAT
+        I1_tilde[i] = I1[i + 2]; I2_tilde[i] = I2[i + 2]; N_tilde[i] = N_vec[i + 2]
+    end
+
+    # Susceptibility (model_q=332: multiplicative)
+    q1_vec = zeros(NAGES); q2_vec = zeros(NAGES_CMAT)
+    for i in 1:NAGES_CMAT; q2_vec[i] = q2_raw[i]; end
+    q1_vec[1] = q1_vec[2] = q1_raw[1]
+    q1_vec[3] = q1_raw[1]; q1_vec[4] = q1_raw[1]
+    q1_vec[5] = q1_vec[6] = q1_raw[1] * q1_raw[2]
+    for i in 7:NAGES; q1_vec[i] = q1_raw[1] * q1_raw[2] * q1_raw[3]; end
+
+    # Force of infection
+    lambda = zeros(NAGES)
+    for i in 1:NAGES
+        for j in 1:NAGES_CMAT
+            N_tilde[j] &gt; 0 || continue
+            lambda[i] += q2_vec[j] * Cseas_aug[i, j] * (I1_tilde[j] + theta_p * I2_tilde[j] + iota_p) / N_tilde[j]
+        end
+        lambda[i] *= q1_vec[i]
+    end
+
+    # Transition arrays
+    fromV  = zeros(Float64, NAGES, 3); fromS1 = zeros(Float64, NAGES, 3)
+    fromE1 = zeros(Float64, NAGES, 2); fromI1 = zeros(Float64, NAGES, 2)
+    fromS2 = zeros(Float64, NAGES, 3); fromE2 = zeros(Float64, NAGES, 2)
+    fromI2 = zeros(Float64, NAGES, 2); fromR  = zeros(Float64, NAGES, 3)
+
+    birth_no = Float64(rand(Poisson(max(births_t * dt, 0.0))))
+
+    # Age group 1 (newborns): no V, vaccination upon aging
+    tr = reulermultinom(S1[1], [lambda[1], delta[1] * (1.0 - v1_t * (1.0 - epsA_p)), delta[1] * v1_t * (1.0 - epsA_p)], dt)
+    fromS1[1, :] .= tr
+    tr = reulermultinom(S2[1], [lambda[1], delta[1] * (1.0 - v1_t * (1.0 - epsA_p)), delta[1] * v1_t * (1.0 - epsA_p)], dt)
+    fromS2[1, :] .= tr
+
+    tr = reulermultinom(E1[1], [sigma_p, delta[1]], dt); fromE1[1, :] .= tr
+    tr = reulermultinom(E2[1], [sigma_p, delta[1]], dt); fromE2[1, :] .= tr
+    tr = reulermultinom(I1[1], [gamma_p, delta[1]], dt); fromI1[1, :] .= tr
+    tr = reulermultinom(I2[1], [gamma_p, delta[1]], dt); fromI2[1, :] .= tr
+    tr = reulermultinom(R[1],  [alphaI_p, epsilonI_p * lambda[1], delta[1]], dt); fromR[1, :] .= tr
+
+    # Age group 3 (1-5y): preschool booster
+    tr = reulermultinom(V[3], [alphaV_p, epsilonV_p * lambda[3], delta[3]], dt); fromV[3, :] .= tr
+    tr = reulermultinom(S1[3], [lambda[3], delta[3] * (1.0 - v2_t_corr * (1.0 - epsA_p)), delta[3] * v2_t_corr * (1.0 - epsA_p)], dt)
+    fromS1[3, :] .= tr
+    tr = reulermultinom(S2[3], [lambda[3], delta[3] * (1.0 - v2_t * (1.0 - epsA_p)), delta[3] * v2_t * (1.0 - epsA_p)], dt)
+    fromS2[3, :] .= tr
+    tr = reulermultinom(E1[3], [sigma_p, delta[3]], dt); fromE1[3, :] .= tr
+    tr = reulermultinom(E2[3], [sigma_p, delta[3]], dt); fromE2[3, :] .= tr
+    tr = reulermultinom(I1[3], [gamma_p, delta[3]], dt); fromI1[3, :] .= tr
+    tr = reulermultinom(I2[3], [gamma_p, delta[3]], dt); fromI2[3, :] .= tr
+    tr = reulermultinom(R[3],  [alphaI_p, epsilonI_p * lambda[3], delta[3]], dt); fromR[3, :] .= tr
+
+    # Other age groups (2, 4-17)
+    for i in [2; 4:NAGES...]
+        tr = reulermultinom(V[i],  [alphaV_p, epsilonV_p * lambda[i], delta[i]], dt); fromV[i, :] .= tr
+        tr = reulermultinom(S1[i], [lambda[i], delta[i]], dt); fromS1[i, 1:2] .= tr
+        tr = reulermultinom(S2[i], [lambda[i], delta[i]], dt); fromS2[i, 1:2] .= tr
+        tr = reulermultinom(E1[i], [sigma_p, delta[i]], dt); fromE1[i, :] .= tr
+        tr = reulermultinom(E2[i], [sigma_p, delta[i]], dt); fromE2[i, :] .= tr
+        tr = reulermultinom(I1[i], [gamma_p, delta[i]], dt); fromI1[i, :] .= tr
+        tr = reulermultinom(I2[i], [gamma_p, delta[i]], dt); fromI2[i, :] .= tr
+        tr = reulermultinom(R[i],  [alphaI_p, epsilonI_p * lambda[i], delta[i]], dt); fromR[i, :] .= tr
+    end
+
+    # Balance: age group 1
+    S1[1] += birth_no - fromS1[1,1] - fromS1[1,2] - fromS1[1,3]
+    E1[1] += fromS1[1,1] - fromE1[1,1] - fromE1[1,2]
+    I1[1] += fromE1[1,1] - fromI1[1,1] - fromI1[1,2]
+    S2[1] += fromR[1,1] - fromS2[1,1] - fromS2[1,2] - fromS2[1,3]
+    E2[1] += fromS2[1,1] + fromR[1,2] - fromE2[1,1] - fromE2[1,2]
+    I2[1] += fromE2[1,1] - fromI2[1,1] - fromI2[1,2]
+    R[1]  += fromI1[1,1] + fromI2[1,1] - fromR[1,1] - fromR[1,2] - fromR[1,3]
+    C1[1] += fromI1[1,1]; C2[1] += fromI2[1,1]
+
+    # Balance: age groups 2-17
+    for i in 2:NAGES
+        V[i]  += fromV[i-1,3] - fromV[i,1] - fromV[i,2] - fromV[i,3]
+        S1[i] += fromS1[i-1,2] - fromS1[i,1] - fromS1[i,2] - fromS1[i,3]
+        E1[i] += fromE1[i-1,2] + fromS1[i,1] - fromE1[i,1] - fromE1[i,2]
+        I1[i] += fromI1[i-1,2] + fromE1[i,1] - fromI1[i,1] - fromI1[i,2]
+        S2[i] += fromS2[i-1,2] + fromR[i,1] + fromV[i,1] - fromS2[i,1] - fromS2[i,2] - fromS2[i,3]
+        E2[i] += fromE2[i-1,2] + fromS2[i,1] + fromR[i,2] + fromV[i,2] - fromE2[i,1] - fromE2[i,2]
+        I2[i] += fromI2[i-1,2] + fromE2[i,1] - fromI2[i,1] - fromI2[i,2]
+        R[i]  += fromR[i-1,3] + fromI1[i,1] + fromI2[i,1] - fromR[i,1] - fromR[i,2] - fromR[i,3]
+        C1[i] += fromI1[i,1]; C2[i] += fromI2[i,1]
+
+        # Vaccination: aP=wP (model_vac=0)
+        V[i] += fromS1[i-1,3] + fromS2[i-1,3]
+    end
+
+    # Migration
+    for i in 1:NAGES
+        mig = exp(mu_t[i] * dt)
+        V[i]  = round(V[i]  * mig); S1[i] = round(S1[i] * mig)
+        E1[i] = round(E1[i] * mig); I1[i] = round(I1[i] * mig)
+        S2[i] = round(S2[i] * mig); E2[i] = round(E2[i] * mig)
+        I2[i] = round(I2[i] * mig); R[i]  = round(R[i]  * mig)
+        C1[i] = round(C1[i]); C2[i] = round(C2[i])
+    end
+
+    return merge(
+        age_vector_to_nt("V",  V),  age_vector_to_nt("S1", S1),
+        age_vector_to_nt("E1", E1), age_vector_to_nt("I1", I1),
+        age_vector_to_nt("S2", S2), age_vector_to_nt("E2", E2),
+        age_vector_to_nt("I2", I2), age_vector_to_nt("R",  R),
+        age_vector_to_nt("C1", C1), age_vector_to_nt("C2", C2),
+    )
+end</code></pre>
+</section>
+<section id="measurement-model-1" class="level3" data-number="4.6">
+<h3 data-number="4.6" class="anchored" data-anchor-id="measurement-model-1"><span class="header-section-number">4.6</span> Measurement Model</h3>
+<pre class="{julia}"><code>#| output: false
+function pertussis_logdmeasure(; kwargs...)
+    kw = kwargs
+
+    C1 = extract_age_vector(kw, "C1", NAGES)
+    C2 = extract_age_vector(kw, "C2", NAGES)
+
+    # Aggregate to 7 data age groups
+    C1_vec = [C1[1] + C1[2], C1[3], C1[4], C1[5], C1[6],
+              C1[7] + C1[8] + C1[9] + C1[10],
+              sum(C1[11:17])]
+    C2_vec = [C2[1] + C2[2], C2[3], C2[4], C2[5], C2[6],
+              C2[7] + C2[8] + C2[9] + C2[10],
+              sum(C2[11:17])]
+
+    # Reporting probs (model_rho=51)
+    rho1_1 = Float64(kw[:rho1_1]); rho1_2 = Float64(kw[:rho1_2])
+    rho1_3 = Float64(kw[:rho1_3]); rho1_4 = Float64(kw[:rho1_4])
+    rho1_5 = Float64(kw[:rho1_5])
+    rho2_p = Float64(kw[:rho2]); tau_p = Float64(kw[:tau])
+
+    # Guard against invalid parameters (can occur during MIF2 perturbation)
+    tau_p &lt;= 0 &amp;&amp; return -Inf
+
+    rho_vec = [rho1_1, rho1_2 * rho1_1, rho1_3 * rho1_1,
+               rho1_4, rho1_4, rho1_5 * rho1_4, rho1_5 * rho1_4]
+
+    obs_syms = [:age_0_1, :age_1_5, :age_5_10, :age_10_15, :age_15_20, :age_20_40, :age_40p]
+
+    f = 0.0
+    r = 1.0 / tau_p
+    for i in 1:7
+        obs_val = kw[obs_syms[i]]
+        ismissing(obs_val) &amp;&amp; continue
+        mu_val = max(rho_vec[i] * (C1_vec[i] + rho2_p * C2_vec[i]), 0.0)
+        if mu_val &gt; 0
+            f += logpdf(NegativeBinomial(r, r / (r + mu_val)), round(Int, obs_val))
+        else
+            f += (obs_val == 0 ? 0.0 : -Inf)
+        end
+    end
+    return f
+end
+
+function pertussis_rmeasure(; kwargs...)
+    kw = kwargs
+
+    C1 = extract_age_vector(kw, "C1", NAGES)
+    C2 = extract_age_vector(kw, "C2", NAGES)
+
+    C1_vec = [C1[1] + C1[2], C1[3], C1[4], C1[5], C1[6],
+              C1[7] + C1[8] + C1[9] + C1[10], sum(C1[11:17])]
+    C2_vec = [C2[1] + C2[2], C2[3], C2[4], C2[5], C2[6],
+              C2[7] + C2[8] + C2[9] + C2[10], sum(C2[11:17])]
+
+    rho1_1 = Float64(kw[:rho1_1]); rho1_2 = Float64(kw[:rho1_2])
+    rho1_3 = Float64(kw[:rho1_3]); rho1_4 = Float64(kw[:rho1_4])
+    rho1_5 = Float64(kw[:rho1_5])
+    rho2_p = Float64(kw[:rho2]); tau_p = Float64(kw[:tau])
+
+    rho_vec = [rho1_1, rho1_2 * rho1_1, rho1_3 * rho1_1,
+               rho1_4, rho1_4, rho1_5 * rho1_4, rho1_5 * rho1_4]
+
+    obs = zeros(Float64, 7)
+    r = 1.0 / tau_p
+    for i in 1:7
+        mu_val = max(rho_vec[i] * (C1_vec[i] + rho2_p * C2_vec[i]), 0.0)
+        obs[i] = mu_val &gt; 0 ? Float64(rand(NegativeBinomial(r, r / (r + mu_val)))) : 0.0
+    end
+
+    return (age_0_1 = obs[1], age_1_5 = obs[2], age_5_10 = obs[3],
+            age_10_15 = obs[4], age_15_20 = obs[5], age_20_40 = obs[6], age_40p = obs[7])
+end</code></pre>
+</section>
+<section id="build-pomp-object" class="level3" data-number="4.7">
+<h3 data-number="4.7" class="anchored" data-anchor-id="build-pomp-object"><span class="header-section-number">4.7</span> Build POMP Object</h3>
+<pre class="{julia}"><code>#| output: false
+# Shift data time
+dat_shifted = copy(dat)
+dat_shifted.time .= dat_shifted.time .- 1990.0
+
+# Build observation data with NA prepended for burn-in
+time_start_sim = -120.0
+time_append = collect(range(time_start_sim + 1, 0, step = 1.0))
+
+obs_times = vcat(time_append, Float64.(dat_shifted.time))
+obs_data = vcat(
+    [(age_0_1 = missing, age_1_5 = missing, age_5_10 = missing,
+      age_10_15 = missing, age_15_20 = missing, age_20_40 = missing,
+      age_40p = missing) for _ in time_append],
+    [(age_0_1 = Float64(r.age_0_1), age_1_5 = Float64(r.age_1_5),
+      age_5_10 = Float64(r.age_5_10), age_10_15 = Float64(r.age_10_15),
+      age_15_20 = Float64(r.age_15_20), age_20_40 = Float64(r.age_20_40),
+      age_40p = Float64(r.age_40p)) for r in eachrow(dat_shifted)]
+)
+
+# Set WV model: epsilonV = 0
+theta_wv = merge(theta_det, (epsilonV = 0.0,))
+
+# Accumulator variables
+accum = merge(
+    NamedTuple{Tuple(Symbol("C1_$i") for i in 1:NAGES)}(Tuple(zeros(NAGES))),
+    NamedTuple{Tuple(Symbol("C2_$i") for i in 1:NAGES)}(Tuple(zeros(NAGES)))
+)
+
+pertussis = pomp(
+    obs_data;
+    t0 = time_start_sim,
+    times = obs_times,
+    params = theta_wv,
+    accumvars = accum,
+    rinit = pertussis_rinit,
+    rprocess = euler(pertussis_step; dt = 0.01),
+    logdmeasure = pertussis_logdmeasure,
+    rmeasure = pertussis_rmeasure,
+    userdata = userdata,
+)
+
+println("POMP object: ", length(times(pertussis)), " time points")</code></pre>
+</section>
+</section>
+<section id="trajectory-matching-deterministic" class="level2" data-number="5">
+<h2 data-number="5" class="anchored" data-anchor-id="trajectory-matching-deterministic"><span class="header-section-number">5</span> Trajectory Matching (Deterministic)</h2>
+<section id="simulation-at-the-deterministic-mle" class="level3" data-number="5.1">
+<h3 data-number="5.1" class="anchored" data-anchor-id="simulation-at-the-deterministic-mle"><span class="header-section-number">5.1</span> Simulation at the Deterministic MLE</h3>
+<pre class="{julia}"><code>#| fig-format: png
+sim1 = simulate(pertussis; nsim = 1, params = theta_wv)
+sim_df = melt(sim1[1])
+sim_obs = filter(row -&gt; row.time &gt; 0, sim_df)
+sim_obs.total = coalesce.(sim_obs.age_0_1, 0.0) .+ coalesce.(sim_obs.age_1_5, 0.0) .+
+                coalesce.(sim_obs.age_5_10, 0.0) .+ coalesce.(sim_obs.age_10_15, 0.0) .+
+                coalesce.(sim_obs.age_15_20, 0.0) .+ coalesce.(sim_obs.age_20_40, 0.0) .+
+                coalesce.(sim_obs.age_40p, 0.0)
+
+dat_plot = copy(dat_shifted)
+dat_plot.total = dat_plot.age_0_1 .+ dat_plot.age_1_5 .+ dat_plot.age_5_10 .+
+                 dat_plot.age_10_15 .+ dat_plot.age_15_20 .+ dat_plot.age_20_40 .+ dat_plot.age_40p
+
+ggplot() +
+    geom_line(dat_plot, aes(x = :time, y = :total), color = :black, linewidth = 0.4) +
+    geom_line(sim_obs, aes(x = :time, y = :total), color = :red, linewidth = 0.6) +
+    labs(x = "Time (years since 1990)", y = "Monthly cases",
+         title = "Simulation at MLE (red) vs. Data (black)") +
+    theme_minimal()</code></pre>
+</section>
+<section id="particle-filter-at-the-mle" class="level3" data-number="5.2">
+<h3 data-number="5.2" class="anchored" data-anchor-id="particle-filter-at-the-mle"><span class="header-section-number">5.2</span> Particle Filter at the MLE</h3>
+<pre class="{julia}"><code>pf = pfilter(pertussis; Np = 100, params = theta_wv)
+println("Particle filter log-likelihood: ", round(loglik(pf), digits = 1))</code></pre>
+</section>
+</section>
+<section id="mif2-stochastic" class="level2" data-number="6">
+<h2 data-number="6" class="anchored" data-anchor-id="mif2-stochastic"><span class="header-section-number">6</span> MIF2 (Stochastic)</h2>
+<section id="quick-mif2-demo" class="level3" data-number="6.1">
+<h3 data-number="6.1" class="anchored" data-anchor-id="quick-mif2-demo"><span class="header-section-number">6.1</span> Quick MIF2 Demo</h3>
+<p>For a production analysis, one would run MIF2 with many more particles and iterations. Here we show the call structure:</p>
+<pre class="{julia}"><code>#| eval: false
+theta_wv_sto = merge(theta_sto, (epsilonV = 0.0,))
+
+mf = mif2(
+    pertussis;
+    Np = 100,
+    Nmif = 5,
+    params = theta_wv_sto,
+    rw_sd = (q1_1 = 0.01, q1_2 = 0.01, q1_3 = 0.01,
+             omegaC1 = 0.01, omegaC2 = 0.01,
+             omegaT1 = 0.01, omegaT2 = 0.01,
+             alphaV = 0.01, rho1_4 = 0.01, tau = 0.01,
+             rho2 = 0.01, theta = 0.01, epsA = 0.01),
+    cooling_fraction = 0.1,
+)
+
+println("MIF2 final log-likelihood: ", round(loglik(mf), digits = 1))</code></pre>
+</section>
+<section id="particle-filter-at-stochastic-mle" class="level3" data-number="6.2">
+<h3 data-number="6.2" class="anchored" data-anchor-id="particle-filter-at-stochastic-mle"><span class="header-section-number">6.2</span> Particle Filter at Stochastic MLE</h3>
+<pre class="{julia}"><code>#| eval: false
+pf_sto = pfilter(pertussis; Np = 100, params = theta_wv_sto)
+println("Particle filter log-likelihood (stochastic MLE): ", round(loglik(pf_sto), digits = 1))</code></pre>
+</section>
+</section>
+<section id="simulations-at-the-mle" class="level2" data-number="7">
+<h2 data-number="7" class="anchored" data-anchor-id="simulations-at-the-mle"><span class="header-section-number">7</span> Simulations at the MLE</h2>
+<pre class="{julia}"><code>#| eval: false
+n_sims = 10
+sims = simulate(pertussis; nsim = n_sims, params = theta_wv_sto)
+
+sim_times_all = times(pertussis)
+time_idx = findall(sim_times_all .&gt; 0)
+
+totals_matrix = zeros(n_sims, length(time_idx))
+for s in 1:n_sims
+    df_s = melt(sims[s])
+    df_obs = df_s[time_idx, :]
+    totals_matrix[s, :] .= coalesce.(df_obs.age_0_1, 0.0) .+ coalesce.(df_obs.age_1_5, 0.0) .+
+        coalesce.(df_obs.age_5_10, 0.0) .+ coalesce.(df_obs.age_10_15, 0.0) .+
+        coalesce.(df_obs.age_15_20, 0.0) .+ coalesce.(df_obs.age_20_40, 0.0) .+
+        coalesce.(df_obs.age_40p, 0.0)
+end
+
+sim_summary = DataFrame(
+    time = sim_times_all[time_idx],
+    median_cases = [median(totals_matrix[:, k]) for k in 1:length(time_idx)],
+    lower = [quantile(totals_matrix[:, k], 0.025) for k in 1:length(time_idx)],
+    upper = [quantile(totals_matrix[:, k], 0.975) for k in 1:length(time_idx)],
+)
+
+ggplot() +
+    geom_ribbon(sim_summary, aes(x = :time, ymin = :lower, ymax = :upper),
+                alpha = 0.3, fill = :steelblue) +
+    geom_line(sim_summary, aes(x = :time, y = :median_cases),
+              color = :steelblue, linewidth = 0.6) +
+    geom_line(dat_shifted, aes(x = :time, y = :total),
+              color = :black, linewidth = 0.4) +
+    labs(x = "Time (years since 1990)", y = "Monthly cases",
+         title = "Simulations at MLE vs Data") +
+    theme_minimal()</code></pre>
+</section>
+<section id="summary" class="level2" data-number="8">
+<h2 data-number="8" class="anchored" data-anchor-id="summary"><span class="header-section-number">8</span> Summary</h2>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Function / Component</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>pomp()</code></td>
+<td>Construct a PompObject from data and model components</td>
+</tr>
+<tr class="even">
+<td><code>euler()</code></td>
+<td>Euler method process plugin (<code>dt = 0.01</code> years)</td>
+</tr>
+<tr class="odd">
+<td><code>Binomial</code></td>
+<td>Euler-multinomial transitions via sequential binomial draws</td>
+</tr>
+<tr class="even">
+<td><code>NegativeBinomial</code></td>
+<td>Negative binomial measurement model</td>
+</tr>
+<tr class="odd">
+<td><code>linear_interpolation()</code></td>
+<td>Time-varying covariates (births, migration, seasonality)</td>
+</tr>
+<tr class="even">
+<td><code>mif2()</code></td>
+<td>Iterated filtering (IF2) for maximum likelihood</td>
+</tr>
+<tr class="odd">
+<td><code>pfilter()</code></td>
+<td>Particle filter for likelihood evaluation</td>
+</tr>
+<tr class="even">
+<td><code>simulate()</code></td>
+<td>Forward stochastic simulation</td>
+</tr>
+<tr class="odd">
+<td><code>melt()</code></td>
+<td>Convert PompObject to DataFrame</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="exercises" class="level2" data-number="9">
+<h2 data-number="9" class="anchored" data-anchor-id="exercises"><span class="header-section-number">9</span> Exercises</h2>
+<p><strong>Exercise 1 (Burn-in sensitivity).</strong> The model uses a 120-year burn-in (<code>t0 = -120</code>). Investigate how the particle filter log-likelihood changes with <code>t0 = -50</code> and <code>t0 = -200</code>. Are the results sensitive to this choice?</p>
+<p><strong>Exercise 2 (Particle filter precision).</strong> Evaluate the stochastic log-likelihood at the WV MLE using <code>pfilter()</code> with <span class="math inline">\(N_p = 200, 500, 1000, 2000\)</span> particles. For each <span class="math inline">\(N_p\)</span>, run 10 replicates and compute the log-mean-exp estimate. How does precision scale with <span class="math inline">\(N_p\)</span>?</p>
+<p><strong>Exercise 3 (Profile likelihood for <span class="math inline">\(\alpha_V\)</span>).</strong> Construct a profile likelihood for the vaccine waning rate <span class="math inline">\(\alpha_V\)</span> by fixing it on a grid from 0.005 to 0.05 and running short MIF2 searches over the remaining estimated parameters.</p>
+<p><strong>Exercise 4 (Alternative reporting model).</strong> Modify the measurement model to use only 2 reporting probabilities (0–10y vs 10+) instead of 5. How does this affect the log-likelihood and estimated waning rate?</p>
+<hr>
+</section>
+<section id="benchmarks" class="level2" data-number="10">
+<h2 data-number="10" class="anchored" data-anchor-id="benchmarks"><span class="header-section-number">10</span> Benchmarks</h2>
+<pre class="{julia}"><code>#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+b_sim = @benchmark simulate($pertussis; nsim=1, params=$theta_wv) samples=10 evals=1
+b_pf = @benchmark pfilter($pertussis; Np=100, params=$theta_wv) samples=5 evals=1
+
+bench_df = DataFrame(
+    operation = ["simulate", "pfilter (Np=100)"],
+    median_ms = [median(b_sim).time / 1e6, median(b_pf).time / 1e6],
+    mean_ms = [mean(b_sim).time / 1e6, mean(b_pf).time / 1e6],
+    min_ms = [minimum(b_sim).time / 1e6, minimum(b_pf).time / 1e6],
+    language = ["Julia", "Julia"]
+)
+CSV.write("results/11_benchmarks.csv", bench_df)</code></pre>
+<pre class="{julia}"><code>#| label: save-results
+#| output: false
+# Save log-likelihood and simulation summary for cross-language comparison
+pf_result = pfilter(pertussis; Np=100, params=theta_wv)
+loglik_df = DataFrame(
+    Np = [100],
+    loglik = [loglik(pf_result)],
+    language = ["Julia"]
+)
+CSV.write("results/11_loglik.csv", loglik_df)
+
+sim_result = simulate(pertussis; nsim=1, params=theta_wv)
+sim_df = melt(sim_result[1])
+CSV.write("results/11_simulate_summary.csv", first(sim_df, 10))</code></pre>
+
+
+</section>
+
+</main> <!-- /main -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp('/' + window.location.host + '/');
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+        }
+      }
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          let top = null;
+          let height = null;
+          let parent = null;
+          if (lineIds.length > 0) {
+              //compute the position of the single el (top and bottom and make a div)
+              const el = window.document.getElementById(lineIds[0]);
+              top = el.offsetTop;
+              height = el.offsetHeight;
+              parent = el.parentElement.parentElement;
+            if (lineIds.length > 1) {
+              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
+              height = bottom - top;
+            }
+            if (top !== null && height !== null && parent !== null) {
+              // cook up a div (if necessary) and position it 
+              let div = window.document.getElementById("code-annotation-line-highlight");
+              if (div === null) {
+                div = window.document.createElement("div");
+                div.setAttribute("id", "code-annotation-line-highlight");
+                div.style.position = 'absolute';
+                parent.appendChild(div);
+              }
+              div.style.top = top - 2 + "px";
+              div.style.height = height + 4 + "px";
+              div.style.left = 0;
+              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+              if (gutterDiv === null) {
+                gutterDiv = window.document.createElement("div");
+                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+                gutterDiv.style.position = 'absolute';
+                const codeCell = window.document.getElementById(targetCell);
+                const gutter = codeCell.querySelector('.code-annotation-gutter');
+                gutter.appendChild(gutterDiv);
+              }
+              gutterDiv.style.top = top - 2 + "px";
+              gutterDiv.style.height = height + 4 + "px";
+            }
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+</div> <!-- /content -->
+
+
+
+
+</body></html>

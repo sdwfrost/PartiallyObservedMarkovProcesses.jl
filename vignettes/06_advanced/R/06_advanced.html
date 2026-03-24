@@ -1,0 +1,1872 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.9.28">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+<meta name="author" content="">
+<meta name="dcterms.date" content="2026-03-23">
+
+<title>Advanced Methods: Probes, Trajectory Matching, and Ensemble Kalman Filters – PartiallyObservedMarkovProcesses.jl Vignettes</title>
+<style>
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+/* CSS for syntax highlighting */
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+  }
+pre.numberSource { margin-left: 3em;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+</style>
+
+
+<script src="../../site_libs/quarto-nav/quarto-nav.js"></script>
+<script src="../../site_libs/quarto-nav/headroom.min.js"></script>
+<script src="../../site_libs/clipboard/clipboard.min.js"></script>
+<script src="../../site_libs/quarto-search/autocomplete.umd.js"></script>
+<script src="../../site_libs/quarto-search/fuse.min.js"></script>
+<script src="../../site_libs/quarto-search/quarto-search.js"></script>
+<meta name="quarto:offset" content="../../">
+<script src="../../site_libs/quarto-html/quarto.js" type="module"></script>
+<script src="../../site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="../../site_libs/quarto-html/popper.min.js"></script>
+<script src="../../site_libs/quarto-html/tippy.umd.min.js"></script>
+<script src="../../site_libs/quarto-html/anchor.min.js"></script>
+<link href="../../site_libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="../../site_libs/quarto-html/quarto-syntax-highlighting-1d541e707deb911ee702dcbe28eecf08.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="../../site_libs/bootstrap/bootstrap.min.js"></script>
+<link href="../../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="../../site_libs/bootstrap/bootstrap-09bcd2438ddda8166a810b4ec224e0a2.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<script id="quarto-search-options" type="application/json">{
+  "location": "navbar",
+  "copy-button": false,
+  "collapse-after": 3,
+  "panel-placement": "end",
+  "type": "overlay",
+  "limit": 50,
+  "keyboard-shortcut": [
+    "f",
+    "/",
+    "s"
+  ],
+  "show-item-context": false,
+  "language": {
+    "search-no-results-text": "No results",
+    "search-matching-documents-text": "matching documents",
+    "search-copy-link-title": "Copy link to search",
+    "search-hide-matches-text": "Hide additional matches",
+    "search-more-match-text": "more match in this document",
+    "search-more-matches-text": "more matches in this document",
+    "search-clear-button-title": "Clear",
+    "search-text-placeholder": "",
+    "search-detached-cancel-button-title": "Cancel",
+    "search-submit-button-title": "Submit",
+    "search-label": "Search"
+  }
+}</script>
+
+  <script src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6"></script>
+  <script defer="" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml-full.js" type="text/javascript"></script>
+
+<script type="text/javascript">
+const typesetMath = (el) => {
+  if (window.MathJax) {
+    // MathJax Typeset
+    window.MathJax.typeset([el]);
+  } else if (window.katex) {
+    // KaTeX Render
+    var mathElements = el.getElementsByClassName("math");
+    var macros = [];
+    for (var i = 0; i < mathElements.length; i++) {
+      var texText = mathElements[i].firstChild;
+      if (mathElements[i].tagName == "SPAN" && texText && texText.data) {
+        window.katex.render(texText.data, mathElements[i], {
+          displayMode: mathElements[i].classList.contains('display'),
+          throwOnError: false,
+          macros: macros,
+          fleqn: false
+        });
+      }
+    }
+  }
+}
+window.Quarto = {
+  typesetMath
+};
+</script>
+
+</head>
+
+<body class="nav-fixed quarto-light">
+
+<div id="quarto-search-results"></div>
+  <header id="quarto-header" class="headroom fixed-top">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark">
+      <div class="navbar-container container-fluid">
+      <div class="navbar-brand-container mx-auto">
+    <a class="navbar-brand" href="../../index.html">
+    <span class="navbar-title">PartiallyObservedMarkovProcesses.jl Vignettes</span>
+    </a>
+  </div>
+            <div id="quarto-search" class="" title="Search"></div>
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" role="menu" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+  <span class="navbar-toggler-icon"></span>
+</button>
+          <div class="collapse navbar-collapse" id="navbarCollapse">
+            <ul class="navbar-nav navbar-nav-scroll me-auto">
+  <li class="nav-item">
+    <a class="nav-link" href="../../../index.html"> 
+<span class="menu-text">API Docs</span></a>
+  </li>  
+  <li class="nav-item dropdown ">
+    <a class="nav-link dropdown-toggle" href="#" id="nav-menu-julia" role="link" data-bs-toggle="dropdown" aria-expanded="false">
+ <span class="menu-text">Julia</span>
+    </a>
+    <ul class="dropdown-menu" aria-labelledby="nav-menu-julia">    
+        <li>
+    <a class="dropdown-item" href="../../01_getting_started/01_getting_started.html">
+ <span class="dropdown-text">1. Getting Started</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../02_simulation/02_simulation.html">
+ <span class="dropdown-text">2. Stochastic Simulation</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../03_particle_filter/03_particle_filter.html">
+ <span class="dropdown-text">3. Particle Filtering</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../04_mif2/04_mif2.html">
+ <span class="dropdown-text">4. Iterated Filtering (MIF2)</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../05_bayesian/05_bayesian.html">
+ <span class="dropdown-text">5. Bayesian Inference</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../06_advanced/06_advanced.html">
+ <span class="dropdown-text">6. Advanced Methods</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../07_ebola/07_ebola.html">
+ <span class="dropdown-text">7. Case Study: Ebola</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../08_measles/08_measles.html">
+ <span class="dropdown-text">8. Case Study: Measles</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../09_sir/09_sir.html">
+ <span class="dropdown-text">9. Case Study: SIR</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../10_rotavirus/10_rotavirus.html">
+ <span class="dropdown-text">10. Case Study: Rotavirus</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../11_pertussis/11_pertussis.html">
+ <span class="dropdown-text">11. Case Study: Pertussis</span></a>
+  </li>  
+    </ul>
+  </li>
+  <li class="nav-item dropdown ">
+    <a class="nav-link dropdown-toggle" href="#" id="nav-menu-r" role="link" data-bs-toggle="dropdown" aria-expanded="false">
+ <span class="menu-text">R</span>
+    </a>
+    <ul class="dropdown-menu" aria-labelledby="nav-menu-r">    
+        <li>
+    <a class="dropdown-item" href="../../01_getting_started/R/01_getting_started.html">
+ <span class="dropdown-text">1. Getting Started</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../02_simulation/R/02_simulation.html">
+ <span class="dropdown-text">2. Stochastic Simulation</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../03_particle_filter/R/03_particle_filter.html">
+ <span class="dropdown-text">3. Particle Filtering</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../04_mif2/R/04_mif2.html">
+ <span class="dropdown-text">4. Iterated Filtering (MIF2)</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../05_bayesian/R/05_bayesian.html">
+ <span class="dropdown-text">5. Bayesian Inference</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../06_advanced/R/06_advanced.html">
+ <span class="dropdown-text">6. Advanced Methods</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../07_ebola/R/07_ebola.html">
+ <span class="dropdown-text">7. Case Study: Ebola</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../08_measles/R/08_measles.html">
+ <span class="dropdown-text">8. Case Study: Measles</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../09_sir/R/09_sir.html">
+ <span class="dropdown-text">9. Case Study: SIR</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../10_rotavirus/R/10_rotavirus.html">
+ <span class="dropdown-text">10. Case Study: Rotavirus</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../11_pertussis/R/11_pertussis.html">
+ <span class="dropdown-text">11. Case Study: Pertussis</span></a>
+  </li>  
+    </ul>
+  </li>
+</ul>
+          </div> <!-- /navcollapse -->
+            <div class="quarto-navbar-tools">
+</div>
+      </div> <!-- /container-fluid -->
+    </nav>
+</header>
+<!-- content -->
+<div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-article page-navbar">
+<!-- sidebar -->
+<!-- margin-sidebar -->
+    <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
+        <nav id="TOC" role="doc-toc" class="toc-active">
+    <h2 id="toc-title">On this page</h2>
+   
+  <ul>
+  <li><a href="#introduction" id="toc-introduction" class="nav-link active" data-scroll-target="#introduction"><span class="header-section-number">1</span> Introduction</a></li>
+  <li><a href="#probes-and-synthetic-likelihood" id="toc-probes-and-synthetic-likelihood" class="nav-link" data-scroll-target="#probes-and-synthetic-likelihood"><span class="header-section-number">2</span> Probes and Synthetic Likelihood</a>
+  <ul class="collapse">
+  <li><a href="#motivation" id="toc-motivation" class="nav-link" data-scroll-target="#motivation"><span class="header-section-number">2.1</span> Motivation</a></li>
+  <li><a href="#synthetic-likelihood" id="toc-synthetic-likelihood" class="nav-link" data-scroll-target="#synthetic-likelihood"><span class="header-section-number">2.2</span> Synthetic Likelihood</a></li>
+  <li><a href="#built-in-probe-functions" id="toc-built-in-probe-functions" class="nav-link" data-scroll-target="#built-in-probe-functions"><span class="header-section-number">2.3</span> Built-in Probe Functions</a></li>
+  <li><a href="#running-probe" id="toc-running-probe" class="nav-link" data-scroll-target="#running-probe"><span class="header-section-number">2.4</span> Running <code>probe()</code></a></li>
+  <li><a href="#visualising-probe-agreement" id="toc-visualising-probe-agreement" class="nav-link" data-scroll-target="#visualising-probe-agreement"><span class="header-section-number">2.5</span> Visualising Probe Agreement</a></li>
+  <li><a href="#manual-probe-plot-with-ggplot2" id="toc-manual-probe-plot-with-ggplot2" class="nav-link" data-scroll-target="#manual-probe-plot-with-ggplot2"><span class="header-section-number">2.6</span> Manual Probe Plot with ggplot2</a></li>
+  <li><a href="#additional-probes-quantiles-and-period" id="toc-additional-probes-quantiles-and-period" class="nav-link" data-scroll-target="#additional-probes-quantiles-and-period"><span class="header-section-number">2.7</span> Additional Probes: Quantiles and Period</a></li>
+  <li><a href="#probe-matching-for-parameter-estimation" id="toc-probe-matching-for-parameter-estimation" class="nav-link" data-scroll-target="#probe-matching-for-parameter-estimation"><span class="header-section-number">2.8</span> Probe Matching for Parameter Estimation</a></li>
+  </ul></li>
+  <li><a href="#trajectory-matching" id="toc-trajectory-matching" class="nav-link" data-scroll-target="#trajectory-matching"><span class="header-section-number">3</span> Trajectory Matching</a>
+  <ul class="collapse">
+  <li><a href="#motivation-1" id="toc-motivation-1" class="nav-link" data-scroll-target="#motivation-1"><span class="header-section-number">3.1</span> Motivation</a></li>
+  <li><a href="#mathematical-formulation" id="toc-mathematical-formulation" class="nav-link" data-scroll-target="#mathematical-formulation"><span class="header-section-number">3.2</span> Mathematical Formulation</a></li>
+  <li><a href="#trajectory-matching-with-the-gompertz-model" id="toc-trajectory-matching-with-the-gompertz-model" class="nav-link" data-scroll-target="#trajectory-matching-with-the-gompertz-model"><span class="header-section-number">3.3</span> Trajectory Matching with the Gompertz Model</a></li>
+  <li><a href="#building-the-trajectory-matching-objective" id="toc-building-the-trajectory-matching-objective" class="nav-link" data-scroll-target="#building-the-trajectory-matching-objective"><span class="header-section-number">3.4</span> Building the Trajectory Matching Objective</a></li>
+  <li><a href="#using-subplex-for-better-convergence" id="toc-using-subplex-for-better-convergence" class="nav-link" data-scroll-target="#using-subplex-for-better-convergence"><span class="header-section-number">3.5</span> Using <code>subplex</code> for Better Convergence</a></li>
+  <li><a href="#how-traj_objfun-works" id="toc-how-traj_objfun-works" class="nav-link" data-scroll-target="#how-traj_objfun-works"><span class="header-section-number">3.6</span> How <code>traj_objfun</code> Works</a></li>
+  <li><a href="#comparing-trajectory-and-particle-filter" id="toc-comparing-trajectory-and-particle-filter" class="nav-link" data-scroll-target="#comparing-trajectory-and-particle-filter"><span class="header-section-number">3.7</span> Comparing Trajectory and Particle Filter</a></li>
+  </ul></li>
+  <li><a href="#ensemble-kalman-filters" id="toc-ensemble-kalman-filters" class="nav-link" data-scroll-target="#ensemble-kalman-filters"><span class="header-section-number">4</span> Ensemble Kalman Filters</a>
+  <ul class="collapse">
+  <li><a href="#overview" id="toc-overview" class="nav-link" data-scroll-target="#overview"><span class="header-section-number">4.1</span> Overview</a></li>
+  <li><a href="#required-components-emeasure-and-vmeasure" id="toc-required-components-emeasure-and-vmeasure" class="nav-link" data-scroll-target="#required-components-emeasure-and-vmeasure"><span class="header-section-number">4.2</span> Required Components: <code>emeasure</code> and <code>vmeasure</code></a></li>
+  <li><a href="#the-kalman-update-equations" id="toc-the-kalman-update-equations" class="nav-link" data-scroll-target="#the-kalman-update-equations"><span class="header-section-number">4.3</span> The Kalman Update Equations</a></li>
+  <li><a href="#building-a-linear-gaussian-model-from-scratch" id="toc-building-a-linear-gaussian-model-from-scratch" class="nav-link" data-scroll-target="#building-a-linear-gaussian-model-from-scratch"><span class="header-section-number">4.4</span> Building a Linear-Gaussian Model from Scratch</a></li>
+  <li><a href="#inspecting-filter-output" id="toc-inspecting-filter-output" class="nav-link" data-scroll-target="#inspecting-filter-output"><span class="header-section-number">4.5</span> Inspecting Filter Output</a></li>
+  <li><a href="#conditional-log-likelihood-profile" id="toc-conditional-log-likelihood-profile" class="nav-link" data-scroll-target="#conditional-log-likelihood-profile"><span class="header-section-number">4.6</span> Conditional Log-Likelihood Profile</a></li>
+  <li><a href="#when-to-use-enkf-vs-particle-filter" id="toc-when-to-use-enkf-vs-particle-filter" class="nav-link" data-scroll-target="#when-to-use-enkf-vs-particle-filter"><span class="header-section-number">4.7</span> When to Use EnKF vs Particle Filter</a></li>
+  </ul></li>
+  <li><a href="#weighted-particle-filter" id="toc-weighted-particle-filter" class="nav-link" data-scroll-target="#weighted-particle-filter"><span class="header-section-number">5</span> Weighted Particle Filter</a>
+  <ul class="collapse">
+  <li><a href="#motivation-2" id="toc-motivation-2" class="nav-link" data-scroll-target="#motivation-2"><span class="header-section-number">5.1</span> Motivation</a></li>
+  <li><a href="#mathematical-detail" id="toc-mathematical-detail" class="nav-link" data-scroll-target="#mathematical-detail"><span class="header-section-number">5.2</span> Mathematical Detail</a></li>
+  <li><a href="#building-the-example" id="toc-building-the-example" class="nav-link" data-scroll-target="#building-the-example"><span class="header-section-number">5.3</span> Building the Example</a></li>
+  <li><a href="#running-wpfilter" id="toc-running-wpfilter" class="nav-link" data-scroll-target="#running-wpfilter"><span class="header-section-number">5.4</span> Running <code>wpfilter()</code></a></li>
+  <li><a href="#ess-and-resampling-profile" id="toc-ess-and-resampling-profile" class="nav-link" data-scroll-target="#ess-and-resampling-profile"><span class="header-section-number">5.5</span> ESS and Resampling Profile</a></li>
+  <li><a href="#conditional-log-likelihood-profile-1" id="toc-conditional-log-likelihood-profile-1" class="nav-link" data-scroll-target="#conditional-log-likelihood-profile-1"><span class="header-section-number">5.6</span> Conditional Log-Likelihood Profile</a></li>
+  <li><a href="#converting-to-a-data-frame" id="toc-converting-to-a-data-frame" class="nav-link" data-scroll-target="#converting-to-a-data-frame"><span class="header-section-number">5.7</span> Converting to a Data Frame</a></li>
+  <li><a href="#trigger-and-target-guidelines" id="toc-trigger-and-target-guidelines" class="nav-link" data-scroll-target="#trigger-and-target-guidelines"><span class="header-section-number">5.8</span> Trigger and Target Guidelines</a></li>
+  </ul></li>
+  <li><a href="#summary-comparison" id="toc-summary-comparison" class="nav-link" data-scroll-target="#summary-comparison"><span class="header-section-number">6</span> Summary Comparison</a></li>
+  <li><a href="#exercises" id="toc-exercises" class="nav-link" data-scroll-target="#exercises"><span class="header-section-number">7</span> Exercises</a></li>
+  <li><a href="#references" id="toc-references" class="nav-link" data-scroll-target="#references"><span class="header-section-number">8</span> References</a></li>
+  <li><a href="#benchmarks" id="toc-benchmarks" class="nav-link" data-scroll-target="#benchmarks"><span class="header-section-number">9</span> Benchmarks</a></li>
+  <li><a href="#julia-vs-r-comparison" id="toc-julia-vs-r-comparison" class="nav-link" data-scroll-target="#julia-vs-r-comparison"><span class="header-section-number">10</span> Julia vs R Comparison</a></li>
+  </ul>
+<div class="quarto-alternate-formats"><h2>Other Formats</h2><ul><li><a href="06_advanced.md"><i class="bi bi-file-code"></i>Github (GFM)</a></li><li><a href="06_advanced.pdf"><i class="bi bi-file-pdf"></i>PDF</a></li></ul></div></nav>
+    </div>
+<!-- main -->
+<main class="content" id="quarto-document-content">
+
+<header id="title-block-header" class="quarto-title-block default">
+<div class="quarto-title">
+<h1 class="title">Advanced Methods: Probes, Trajectory Matching, and Ensemble Kalman Filters</h1>
+<p class="subtitle lead">pomp (R package)</p>
+</div>
+
+
+
+<div class="quarto-title-meta">
+
+    
+    <div>
+    <div class="quarto-title-meta-heading">Published</div>
+    <div class="quarto-title-meta-contents">
+      <p class="date">March 23, 2026</p>
+    </div>
+  </div>
+  
+    
+  </div>
+  
+
+
+</header>
+
+
+<section id="introduction" class="level2" data-number="1">
+<h2 data-number="1" class="anchored" data-anchor-id="introduction"><span class="header-section-number">1</span> Introduction</h2>
+<p>This vignette introduces three advanced inference techniques for partially observed Markov process (POMP) models, complementing the particle filter and iterated filtering methods covered in earlier vignettes:</p>
+<ol type="1">
+<li><strong>Probes and synthetic likelihood</strong>: Non-parametric model assessment via summary statistics, with parameter estimation by probe matching.</li>
+<li><strong>Trajectory matching</strong>: Efficient fitting of deterministic (skeleton) models to data via direct optimisation.</li>
+<li><strong>Ensemble Kalman filters (EnKF/EAKF)</strong>: Derivative-free approximate filters well-suited to near-linear, near-Gaussian models.</li>
+<li><strong>Weighted particle filter</strong>: An adaptive resampling variant that can reduce Monte Carlo variance in smooth likelihood surfaces.</li>
+</ol>
+<p>Each method addresses a different regime of model behaviour and data structure. Understanding when each is appropriate is as important as knowing how to run it.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(pomp)</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(tidyverse)</span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">20240223</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<hr>
+</section>
+<section id="probes-and-synthetic-likelihood" class="level2" data-number="2">
+<h2 data-number="2" class="anchored" data-anchor-id="probes-and-synthetic-likelihood"><span class="header-section-number">2</span> Probes and Synthetic Likelihood</h2>
+<section id="motivation" class="level3" data-number="2.1">
+<h3 data-number="2.1" class="anchored" data-anchor-id="motivation"><span class="header-section-number">2.1</span> Motivation</h3>
+<p>The particle filter provides an unbiased estimate of the likelihood <span class="math inline">\(\mathcal{L}(\theta) = p_\theta(y_{1:T})\)</span> but requires a tractable measurement density <span class="math inline">\(p_\theta(y_t \mid x_t)\)</span>. When this density is unavailable or computationally expensive, <strong>probes</strong> offer an alternative.</p>
+<p>A probe <span class="math inline">\(\phi: y_{1:T} \mapsto \mathbb{R}^d\)</span> is any function of the observed time series that captures salient features: means, variances, autocorrelations, quantiles, or spectral properties. The idea is to ask: <em>do simulations from the model produce time series with the same features as the data?</em></p>
+</section>
+<section id="synthetic-likelihood" class="level3" data-number="2.2">
+<h3 data-number="2.2" class="anchored" data-anchor-id="synthetic-likelihood"><span class="header-section-number">2.2</span> Synthetic Likelihood</h3>
+<p>Wood (2010) formalised this intuition as the <strong>synthetic likelihood</strong>. Given <span class="math inline">\(n_\text{sim}\)</span> simulated replicates <span class="math inline">\(\tilde{y}^{(1)}, \ldots, \tilde{y}^{(n_\text{sim})}\)</span>, let</p>
+<p><span class="math display">\[
+\hat{\mu}(\theta) = \frac{1}{n_\text{sim}}\sum_{i=1}^{n_\text{sim}} \phi(\tilde{y}^{(i)}), \qquad
+\hat{\Sigma}(\theta) = \frac{1}{n_\text{sim}-1}\sum_{i=1}^{n_\text{sim}}
+  \bigl(\phi(\tilde{y}^{(i)}) - \hat{\mu}\bigr)\bigl(\phi(\tilde{y}^{(i)}) - \hat{\mu}\bigr)^\top.
+\]</span></p>
+<p>The synthetic log-likelihood is then</p>
+<p><span class="math display">\[
+\ell_\text{synth}(\theta) = \log \mathcal{N}\!\bigl(\phi(y_\text{obs}) \mid \hat{\mu}(\theta), \hat{\Sigma}(\theta)\bigr).
+\]</span></p>
+<p><code>pomp</code> uses Campbell’s robust covariance estimator (Krzanowski 1988, p.&nbsp;231) — implemented in C via successive QR decompositions — which downweights outlying simulation replicates and improves numerical stability when <span class="math inline">\(n_\text{sim}\)</span> is not much larger than <span class="math inline">\(d\)</span>.</p>
+</section>
+<section id="built-in-probe-functions" class="level3" data-number="2.3">
+<h3 data-number="2.3" class="anchored" data-anchor-id="built-in-probe-functions"><span class="header-section-number">2.3</span> Built-in Probe Functions</h3>
+<p>The package provides several built-in probe factories:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Function</th>
+<th>Returns</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>probe_mean(var)</code></td>
+<td>scalar</td>
+<td>sample mean of <code>var</code></td>
+</tr>
+<tr class="even">
+<td><code>probe_median(var)</code></td>
+<td>scalar</td>
+<td>sample median of <code>var</code></td>
+</tr>
+<tr class="odd">
+<td><code>probe_var(var)</code></td>
+<td>scalar</td>
+<td>sample variance of <code>var</code></td>
+</tr>
+<tr class="even">
+<td><code>probe_sd(var)</code></td>
+<td>scalar</td>
+<td>sample standard deviation of <code>var</code></td>
+</tr>
+<tr class="odd">
+<td><code>probe_acf(var, lags)</code></td>
+<td>vector</td>
+<td>autocorrelation at specified lags</td>
+</tr>
+<tr class="even">
+<td><code>probe_ccf(vars, lags)</code></td>
+<td>vector</td>
+<td>cross-correlation at specified lags</td>
+</tr>
+<tr class="odd">
+<td><code>probe_quantile(var, probs)</code></td>
+<td>vector</td>
+<td>sample quantiles</td>
+</tr>
+<tr class="even">
+<td><code>probe_period(var, kernel.width)</code></td>
+<td>scalar</td>
+<td>dominant period (spectral peak)</td>
+</tr>
+<tr class="odd">
+<td><code>probe_nlar(var, lags, powers)</code></td>
+<td>vector</td>
+<td>nonlinear autoregressive model coefficients</td>
+</tr>
+</tbody>
+</table>
+<p>Each probe factory returns a <strong>function</strong> with signature <code>f(y) -&gt; numeric</code>, where <code>y</code> is the observation array (variables × times) extracted by <code>obs()</code>. You can also write your own probe as any such function.</p>
+</section>
+<section id="running-probe" class="level3" data-number="2.4">
+<h3 data-number="2.4" class="anchored" data-anchor-id="running-probe"><span class="header-section-number">2.4</span> Running <code>probe()</code></h3>
+<p>We use the Gompertz population model — a discrete-time stochastic model for great tit (<em>Parus major</em>) population dynamics — as our running example. In the R <code>pomp</code> package, the Gompertz model uses parameters <code>K</code>, <code>r</code>, <code>sigma</code> (process noise s.d.), <code>tau</code> (measurement noise s.d.), and <code>X_0</code>.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Build a Gompertz model with simulated data</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>P <span class="ot">&lt;-</span> <span class="fu">gompertz</span>(<span class="at">K=</span><span class="dv">210</span>, <span class="at">r=</span><span class="fl">4.5</span>, <span class="at">sigma=</span><span class="fl">0.7</span>, <span class="at">tau=</span><span class="fl">0.1</span>, <span class="at">X_0=</span><span class="dv">150</span>)</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Observation variable:"</span>, <span class="fu">rownames</span>(<span class="fu">obs</span>(P)), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Observation variable: Y </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"State variable:"</span>, <span class="fu">rownames</span>(<span class="fu">states</span>(P)), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>State variable: X </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Time points:"</span>, <span class="fu">length</span>(<span class="fu">time</span>(P)), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Time points: 100 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb8"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Parameters:"</span>, <span class="fu">coef</span>(P), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Parameters: 210 4.5 0.7 0.1 150 </code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb10"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Define a probe vector capturing mean, spread, and temporal autocorrelation</span></span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a>probes_list <span class="ot">&lt;-</span> <span class="fu">list</span>(</span>
+<span id="cb10-3"><a href="#cb10-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">probe_mean</span>(<span class="at">var=</span><span class="st">"Y"</span>),</span>
+<span id="cb10-4"><a href="#cb10-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">probe_sd</span>(<span class="at">var=</span><span class="st">"Y"</span>),</span>
+<span id="cb10-5"><a href="#cb10-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">probe_acf</span>(<span class="at">var=</span><span class="st">"Y"</span>, <span class="at">lags=</span><span class="dv">1</span><span class="sc">:</span><span class="dv">3</span>)</span>
+<span id="cb10-6"><a href="#cb10-6" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb10-7"><a href="#cb10-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb10-8"><a href="#cb10-8" aria-hidden="true" tabindex="-1"></a>result <span class="ot">&lt;-</span> <span class="fu">probe</span>(P, <span class="at">probes=</span>probes_list, <span class="at">nsim=</span><span class="dv">200</span>)</span>
+<span id="cb10-9"><a href="#cb10-9" aria-hidden="true" tabindex="-1"></a>result</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>&lt;object of class 'probed_pomp'&gt;</code></pre>
+</div>
+</div>
+<p>The <code>probe()</code> function returns a <code>probed_pomp</code> object. Key accessor functions:</p>
+<ul>
+<li><code>as.data.frame(result)</code> — data frame with probe values for both data and each simulation replicate (column <code>.id</code> identifies source).</li>
+<li><code>logLik(result)</code> — the synthetic log-likelihood <span class="math inline">\(\ell_\text{synth}(\theta)\)</span>.</li>
+<li><code>summary(result)</code> — quantiles and two-sided p-values for each probe.</li>
+</ul>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb12"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Synthetic log-likelihood:"</span>, <span class="fu">logLik</span>(result), <span class="st">"</span><span class="sc">\n\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Synthetic log-likelihood: -38.80243 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb14"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="fu">summary</span>(result)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>$coef
+    K     r sigma   tau   X_0 
+210.0   4.5   0.7   0.1 150.0 
+
+$nsim
+[1] 200
+
+$quantiles
+              acf[1] acf[2] acf[3] 
+ 0.865  0.650  0.875  0.485  0.065 
+
+$pvals
+                       acf[1]    acf[2]    acf[3] 
+0.2786070 0.7064677 0.2587065 0.9751244 0.1393035 
+
+$synth.loglik
+[1] -38.80243</code></pre>
+</div>
+</div>
+</section>
+<section id="visualising-probe-agreement" class="level3" data-number="2.5">
+<h3 data-number="2.5" class="anchored" data-anchor-id="visualising-probe-agreement"><span class="header-section-number">2.5</span> Visualising Probe Agreement</h3>
+<p><code>plot()</code> on a <code>probed_pomp</code> object automatically produces the canonical probe diagnostic: histograms of simulated probe values with vertical lines for the observed data values.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb16"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="fu">plot</span>(result)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="06_advanced_files/figure-html/probe-plot-1.png" class="img-fluid figure-img" width="960"></p>
+</figure>
+</div>
+</div>
+</div>
+<p>Probe values for the data (solid vertical lines) should fall within the bulk of the simulated distribution. Values at the extremes indicate model–data discrepancy on that summary statistic.</p>
+</section>
+<section id="manual-probe-plot-with-ggplot2" class="level3" data-number="2.6">
+<h3 data-number="2.6" class="anchored" data-anchor-id="manual-probe-plot-with-ggplot2"><span class="header-section-number">2.6</span> Manual Probe Plot with ggplot2</h3>
+<p>For publication-quality figures, convert to a data frame first:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb17"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a>df_probe <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(result)</span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a><span class="co"># Pivot to long format for faceting</span></span>
+<span id="cb17-4"><a href="#cb17-4" aria-hidden="true" tabindex="-1"></a>df_long <span class="ot">&lt;-</span> df_probe <span class="sc">|&gt;</span></span>
+<span id="cb17-5"><a href="#cb17-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">pivot_longer</span>(</span>
+<span id="cb17-6"><a href="#cb17-6" aria-hidden="true" tabindex="-1"></a>    <span class="at">cols=</span><span class="sc">-</span><span class="st">`</span><span class="at">.id</span><span class="st">`</span>,</span>
+<span id="cb17-7"><a href="#cb17-7" aria-hidden="true" tabindex="-1"></a>    <span class="at">names_to=</span><span class="st">"probe"</span>,</span>
+<span id="cb17-8"><a href="#cb17-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">values_to=</span><span class="st">"value"</span></span>
+<span id="cb17-9"><a href="#cb17-9" aria-hidden="true" tabindex="-1"></a>  )</span>
+<span id="cb17-10"><a href="#cb17-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-11"><a href="#cb17-11" aria-hidden="true" tabindex="-1"></a>df_data  <span class="ot">&lt;-</span> df_long <span class="sc">|&gt;</span> <span class="fu">filter</span>(.id <span class="sc">==</span> <span class="st">"data"</span>)</span>
+<span id="cb17-12"><a href="#cb17-12" aria-hidden="true" tabindex="-1"></a>df_sims  <span class="ot">&lt;-</span> df_long <span class="sc">|&gt;</span> <span class="fu">filter</span>(.id <span class="sc">!=</span> <span class="st">"data"</span>)</span>
+<span id="cb17-13"><a href="#cb17-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-14"><a href="#cb17-14" aria-hidden="true" tabindex="-1"></a><span class="fu">ggplot</span>(df_sims, <span class="fu">aes</span>(<span class="at">x=</span>value)) <span class="sc">+</span></span>
+<span id="cb17-15"><a href="#cb17-15" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_histogram</span>(<span class="at">bins=</span><span class="dv">30</span>, <span class="at">fill=</span><span class="st">"steelblue"</span>, <span class="at">alpha=</span><span class="fl">0.7</span>) <span class="sc">+</span></span>
+<span id="cb17-16"><a href="#cb17-16" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_vline</span>(</span>
+<span id="cb17-17"><a href="#cb17-17" aria-hidden="true" tabindex="-1"></a>    <span class="at">data=</span>df_data,</span>
+<span id="cb17-18"><a href="#cb17-18" aria-hidden="true" tabindex="-1"></a>    <span class="fu">aes</span>(<span class="at">xintercept=</span>value),</span>
+<span id="cb17-19"><a href="#cb17-19" aria-hidden="true" tabindex="-1"></a>    <span class="at">colour=</span><span class="st">"firebrick"</span>, <span class="at">linewidth=</span><span class="fl">1.2</span>, <span class="at">linetype=</span><span class="st">"dashed"</span></span>
+<span id="cb17-20"><a href="#cb17-20" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb17-21"><a href="#cb17-21" aria-hidden="true" tabindex="-1"></a>  <span class="fu">facet_wrap</span>(<span class="sc">~</span>probe, <span class="at">scales=</span><span class="st">"free"</span>) <span class="sc">+</span></span>
+<span id="cb17-22"><a href="#cb17-22" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb17-23"><a href="#cb17-23" aria-hidden="true" tabindex="-1"></a>    <span class="at">x=</span><span class="st">"Probe value"</span>, <span class="at">y=</span><span class="st">"Count"</span>,</span>
+<span id="cb17-24"><a href="#cb17-24" aria-hidden="true" tabindex="-1"></a>    <span class="at">title=</span><span class="st">"Probe diagnostic: simulated (bars) vs observed (red dashed)"</span></span>
+<span id="cb17-25"><a href="#cb17-25" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb17-26"><a href="#cb17-26" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>(<span class="at">base_size=</span><span class="dv">12</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="06_advanced_files/figure-html/probe-ggplot-1.png" class="img-fluid figure-img" width="768"></p>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section id="additional-probes-quantiles-and-period" class="level3" data-number="2.7">
+<h3 data-number="2.7" class="anchored" data-anchor-id="additional-probes-quantiles-and-period"><span class="header-section-number">2.7</span> Additional Probes: Quantiles and Period</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb18"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Quantile probe</span></span>
+<span id="cb18-2"><a href="#cb18-2" aria-hidden="true" tabindex="-1"></a>pq <span class="ot">&lt;-</span> <span class="fu">probe_quantile</span>(<span class="at">var=</span><span class="st">"Y"</span>, <span class="at">probs=</span><span class="fu">c</span>(<span class="fl">0.1</span>, <span class="fl">0.25</span>, <span class="fl">0.5</span>, <span class="fl">0.75</span>, <span class="fl">0.9</span>))</span>
+<span id="cb18-3"><a href="#cb18-3" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Data quantiles:"</span>, <span class="fu">pq</span>(<span class="fu">obs</span>(P)), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Data quantiles: 92.72188 148.8284 223.8086 401.7225 507.4903 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb20"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Period probe (dominant spectral frequency)</span></span>
+<span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a><span class="co"># kernel.width controls the smoothing of the periodogram</span></span>
+<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a>pp <span class="ot">&lt;-</span> <span class="fu">probe_period</span>(<span class="at">var=</span><span class="st">"Y"</span>, <span class="at">kernel.width=</span><span class="dv">3</span>)</span>
+<span id="cb20-4"><a href="#cb20-4" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Dominant period in data:"</span>, <span class="fu">pp</span>(<span class="fu">obs</span>(P)), <span class="st">"years</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Dominant period in data: 5.882353 years</code></pre>
+</div>
+</div>
+</section>
+<section id="probe-matching-for-parameter-estimation" class="level3" data-number="2.8">
+<h3 data-number="2.8" class="anchored" data-anchor-id="probe-matching-for-parameter-estimation"><span class="header-section-number">2.8</span> Probe Matching for Parameter Estimation</h3>
+<p><strong>Probe matching</strong> minimises <span class="math inline">\(-\ell_\text{synth}(\theta)\)</span> over <span class="math inline">\(\theta\)</span>. The function <code>probe_objfun</code> wraps <code>probe()</code> into an objective function compatible with <code>optim()</code>:</p>
+<p><span class="math display">\[
+\hat{\theta}_\text{PM} = \arg\min_{\theta} \bigl[ -\ell_\text{synth}(\theta) \bigr].
+\]</span></p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb22"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Build objective function estimating r and K</span></span>
+<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a><span class="co"># The gompertz model has built-in log transformations;</span></span>
+<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a><span class="co"># probe_objfun automatically applies them.</span></span>
+<span id="cb22-4"><a href="#cb22-4" aria-hidden="true" tabindex="-1"></a>pm_obj <span class="ot">&lt;-</span> <span class="fu">probe_objfun</span>(</span>
+<span id="cb22-5"><a href="#cb22-5" aria-hidden="true" tabindex="-1"></a>  P,</span>
+<span id="cb22-6"><a href="#cb22-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">probes=</span>probes_list,</span>
+<span id="cb22-7"><a href="#cb22-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">nsim=</span><span class="dv">100</span>,</span>
+<span id="cb22-8"><a href="#cb22-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">est=</span><span class="fu">c</span>(<span class="st">"r"</span>,<span class="st">"K"</span>)</span>
+<span id="cb22-9"><a href="#cb22-9" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb22-10"><a href="#cb22-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-11"><a href="#cb22-11" aria-hidden="true" tabindex="-1"></a><span class="co"># Starting values (on estimation/log scale)</span></span>
+<span id="cb22-12"><a href="#cb22-12" aria-hidden="true" tabindex="-1"></a>start_log <span class="ot">&lt;-</span> <span class="fu">log</span>(<span class="fu">c</span>(<span class="at">r=</span><span class="fl">3.0</span>, <span class="at">K=</span><span class="fl">180.0</span>))</span>
+<span id="cb22-13"><a href="#cb22-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-14"><a href="#cb22-14" aria-hidden="true" tabindex="-1"></a><span class="co"># Optimise with Nelder-Mead</span></span>
+<span id="cb22-15"><a href="#cb22-15" aria-hidden="true" tabindex="-1"></a>opt_res <span class="ot">&lt;-</span> <span class="fu">optim</span>(</span>
+<span id="cb22-16"><a href="#cb22-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">par=</span>start_log,</span>
+<span id="cb22-17"><a href="#cb22-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">fn=</span>pm_obj,</span>
+<span id="cb22-18"><a href="#cb22-18" aria-hidden="true" tabindex="-1"></a>  <span class="at">method=</span><span class="st">"Nelder-Mead"</span>,</span>
+<span id="cb22-19"><a href="#cb22-19" aria-hidden="true" tabindex="-1"></a>  <span class="at">control=</span><span class="fu">list</span>(<span class="at">maxit=</span><span class="dv">500</span>, <span class="at">reltol=</span><span class="fl">1e-5</span>)</span>
+<span id="cb22-20"><a href="#cb22-20" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb22-21"><a href="#cb22-21" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb22-22"><a href="#cb22-22" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"True params:      r=4.5   K=210</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>True params:      r=4.5   K=210</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb24"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Estimated (log):  r="</span>, <span class="fu">round</span>(opt_res<span class="sc">$</span>par[<span class="dv">1</span>], <span class="dv">3</span>),</span>
+<span id="cb24-2"><a href="#cb24-2" aria-hidden="true" tabindex="-1"></a>    <span class="st">"  K="</span>, <span class="fu">round</span>(opt_res<span class="sc">$</span>par[<span class="dv">2</span>], <span class="dv">3</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Estimated (log):  r= 1.621   K= 5.421 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb26"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb26-1"><a href="#cb26-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Estimated (nat):  r="</span>, <span class="fu">round</span>(<span class="fu">exp</span>(opt_res<span class="sc">$</span>par[<span class="dv">1</span>]), <span class="dv">3</span>),</span>
+<span id="cb26-2"><a href="#cb26-2" aria-hidden="true" tabindex="-1"></a>    <span class="st">"  K="</span>, <span class="fu">round</span>(<span class="fu">exp</span>(opt_res<span class="sc">$</span>par[<span class="dv">2</span>]), <span class="dv">3</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Estimated (nat):  r= 5.056   K= 226.116 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb28"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Converged:"</span>, opt_res<span class="sc">$</span>convergence <span class="sc">==</span> <span class="dv">0</span>, <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Converged: FALSE </code></pre>
+</div>
+</div>
+<blockquote class="blockquote">
+<p><strong>Note on nsim and accuracy</strong>: The synthetic likelihood estimator has Monte Carlo variance proportional to <span class="math inline">\(1/n_\text{sim}\)</span>. Use at least <code>nsim=500</code> for production; <code>nsim=100</code> above is for speed. The variance also grows with the number of probes <span class="math inline">\(d\)</span>, so choose probes that are informative but not redundant.</p>
+</blockquote>
+<hr>
+</section>
+</section>
+<section id="trajectory-matching" class="level2" data-number="3">
+<h2 data-number="3" class="anchored" data-anchor-id="trajectory-matching"><span class="header-section-number">3</span> Trajectory Matching</h2>
+<section id="motivation-1" class="level3" data-number="3.1">
+<h3 data-number="3.1" class="anchored" data-anchor-id="motivation-1"><span class="header-section-number">3.1</span> Motivation</h3>
+<p>When a model has a well-defined deterministic skeleton — a map or ODE describing the noise-free dynamics — it is often computationally cheaper to fit the skeleton directly to the data rather than running a stochastic filter. This is <strong>trajectory matching</strong> (TM).</p>
+<p>TM is appropriate when:</p>
+<ul>
+<li>Process noise is small relative to measurement noise.</li>
+<li>The skeleton trajectory is a good approximation of the stochastic mean.</li>
+<li>Speed is important (TM avoids all particle resampling).</li>
+</ul>
+<p>TM is inappropriate when process noise is large, since the skeleton trajectory may diverge markedly from typical stochastic realisations.</p>
+</section>
+<section id="mathematical-formulation" class="level3" data-number="3.2">
+<h3 data-number="3.2" class="anchored" data-anchor-id="mathematical-formulation"><span class="header-section-number">3.2</span> Mathematical Formulation</h3>
+<p>Given a skeleton <span class="math inline">\(\Phi_\theta: x_0 \mapsto (x_1^\star, x_2^\star, \ldots, x_T^\star)\)</span> and a measurement log-density <span class="math inline">\(\log p_\theta(y_t \mid x_t)\)</span>, the trajectory matching objective is</p>
+<p><span class="math display">\[
+Q(\theta) = -\sum_{t=1}^{T} \log p_\theta\!\bigl(y_t \mid x_t^\star(\theta)\bigr),
+\]</span></p>
+<p>where <span class="math inline">\(x_t^\star(\theta) = \Phi_\theta(x_0)_t\)</span>. We minimise <span class="math inline">\(Q(\theta)\)</span> over the free parameters.</p>
+</section>
+<section id="trajectory-matching-with-the-gompertz-model" class="level3" data-number="3.3">
+<h3 data-number="3.3" class="anchored" data-anchor-id="trajectory-matching-with-the-gompertz-model"><span class="header-section-number">3.3</span> Trajectory Matching with the Gompertz Model</h3>
+<p>The Gompertz model already includes a <code>skeleton</code> (the deterministic map <span class="math inline">\(X_t^\star = K^{1-S}(X_{t-1}^\star)^S\)</span> with <span class="math inline">\(S=e^{-r}\)</span>), so <code>traj_objfun</code> works directly.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb30"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb30-1"><a href="#cb30-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Build the Gompertz model</span></span>
+<span id="cb30-2"><a href="#cb30-2" aria-hidden="true" tabindex="-1"></a>P_gomp <span class="ot">&lt;-</span> <span class="fu">gompertz</span>(<span class="at">K=</span><span class="dv">210</span>, <span class="at">r=</span><span class="fl">4.5</span>, <span class="at">sigma=</span><span class="fl">0.7</span>, <span class="at">tau=</span><span class="fl">0.1</span>, <span class="at">X_0=</span><span class="dv">150</span>)</span>
+<span id="cb30-3"><a href="#cb30-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb30-4"><a href="#cb30-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Compute the deterministic skeleton trajectory</span></span>
+<span id="cb30-5"><a href="#cb30-5" aria-hidden="true" tabindex="-1"></a>traj <span class="ot">&lt;-</span> <span class="fu">trajectory</span>(P_gomp, <span class="at">format=</span><span class="st">"data.frame"</span>)</span>
+<span id="cb30-6"><a href="#cb30-6" aria-hidden="true" tabindex="-1"></a><span class="fu">head</span>(traj)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>         X time .id
+1 209.2165    1   1
+2 209.9913    2   1
+3 209.9999    3   1
+4 210.0000    4   1
+5 210.0000    5   1
+6 210.0000    6   1</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb32"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb32-1"><a href="#cb32-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Compare trajectory to data</span></span>
+<span id="cb32-2"><a href="#cb32-2" aria-hidden="true" tabindex="-1"></a>obs_df <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(P_gomp) <span class="sc">|&gt;</span> <span class="fu">filter</span>(<span class="sc">!</span><span class="fu">is.na</span>(Y))</span>
+<span id="cb32-3"><a href="#cb32-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb32-4"><a href="#cb32-4" aria-hidden="true" tabindex="-1"></a><span class="fu">ggplot</span>() <span class="sc">+</span></span>
+<span id="cb32-5"><a href="#cb32-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(<span class="at">data=</span>traj, <span class="fu">aes</span>(<span class="at">x=</span>time, <span class="at">y=</span>X), <span class="at">colour=</span><span class="st">"steelblue"</span>, <span class="at">linewidth=</span><span class="dv">1</span>) <span class="sc">+</span></span>
+<span id="cb32-6"><a href="#cb32-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_point</span>(<span class="at">data=</span>obs_df, <span class="fu">aes</span>(<span class="at">x=</span>time, <span class="at">y=</span>Y), <span class="at">colour=</span><span class="st">"firebrick"</span>, <span class="at">size=</span><span class="fl">1.5</span>) <span class="sc">+</span></span>
+<span id="cb32-7"><a href="#cb32-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb32-8"><a href="#cb32-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">x=</span><span class="st">"Year"</span>, <span class="at">y=</span><span class="st">"Population index"</span>,</span>
+<span id="cb32-9"><a href="#cb32-9" aria-hidden="true" tabindex="-1"></a>    <span class="at">title=</span><span class="st">"Deterministic skeleton (blue) vs observed data (red)"</span></span>
+<span id="cb32-10"><a href="#cb32-10" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb32-11"><a href="#cb32-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="06_advanced_files/figure-html/traj-gompertz-plot-1.png" class="img-fluid figure-img" width="768"></p>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section id="building-the-trajectory-matching-objective" class="level3" data-number="3.4">
+<h3 data-number="3.4" class="anchored" data-anchor-id="building-the-trajectory-matching-objective"><span class="header-section-number">3.4</span> Building the Trajectory Matching Objective</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb33"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb33-1"><a href="#cb33-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Build objective function estimating r and K</span></span>
+<span id="cb33-2"><a href="#cb33-2" aria-hidden="true" tabindex="-1"></a><span class="co"># The gompertz model has built-in log transforms via partrans,</span></span>
+<span id="cb33-3"><a href="#cb33-3" aria-hidden="true" tabindex="-1"></a><span class="co"># so the objective works on the estimation (log) scale automatically.</span></span>
+<span id="cb33-4"><a href="#cb33-4" aria-hidden="true" tabindex="-1"></a>tm_obj <span class="ot">&lt;-</span> <span class="fu">traj_objfun</span>(</span>
+<span id="cb33-5"><a href="#cb33-5" aria-hidden="true" tabindex="-1"></a>  P_gomp,</span>
+<span id="cb33-6"><a href="#cb33-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">est=</span><span class="fu">c</span>(<span class="st">"r"</span>,<span class="st">"K"</span>)</span>
+<span id="cb33-7"><a href="#cb33-7" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb33-8"><a href="#cb33-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb33-9"><a href="#cb33-9" aria-hidden="true" tabindex="-1"></a><span class="co"># Evaluate at true values (on estimation/log scale)</span></span>
+<span id="cb33-10"><a href="#cb33-10" aria-hidden="true" tabindex="-1"></a>val_true <span class="ot">&lt;-</span> <span class="fu">tm_obj</span>(<span class="fu">log</span>(<span class="fu">c</span>(<span class="at">r=</span><span class="fl">4.5</span>, <span class="at">K=</span><span class="dv">210</span>)))</span>
+<span id="cb33-11"><a href="#cb33-11" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Objective at true params:    "</span>, <span class="fu">round</span>(val_true, <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Objective at true params:     2994.675 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb35"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb35-1"><a href="#cb35-1" aria-hidden="true" tabindex="-1"></a>val_perturbed <span class="ot">&lt;-</span> <span class="fu">tm_obj</span>(<span class="fu">log</span>(<span class="fu">c</span>(<span class="at">r=</span><span class="fl">2.0</span>, <span class="at">K=</span><span class="dv">400</span>)))</span>
+<span id="cb35-2"><a href="#cb35-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Objective at perturbed params:"</span>, <span class="fu">round</span>(val_perturbed, <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Objective at perturbed params: 4492.873 </code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb37"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Optimise r and K with Nelder-Mead</span></span>
+<span id="cb37-2"><a href="#cb37-2" aria-hidden="true" tabindex="-1"></a>tm_res <span class="ot">&lt;-</span> <span class="fu">optim</span>(</span>
+<span id="cb37-3"><a href="#cb37-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">par=</span><span class="fu">log</span>(<span class="fu">c</span>(<span class="at">r=</span><span class="fl">3.0</span>, <span class="at">K=</span><span class="fl">180.0</span>)),</span>
+<span id="cb37-4"><a href="#cb37-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">fn=</span>tm_obj,</span>
+<span id="cb37-5"><a href="#cb37-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">method=</span><span class="st">"Nelder-Mead"</span>,</span>
+<span id="cb37-6"><a href="#cb37-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">control=</span><span class="fu">list</span>(<span class="at">maxit=</span><span class="dv">1000</span>, <span class="at">reltol=</span><span class="fl">1e-7</span>)</span>
+<span id="cb37-7"><a href="#cb37-7" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb37-8"><a href="#cb37-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb37-9"><a href="#cb37-9" aria-hidden="true" tabindex="-1"></a>r_tm <span class="ot">&lt;-</span> <span class="fu">exp</span>(tm_res<span class="sc">$</span>par[<span class="st">"r"</span>])</span>
+<span id="cb37-10"><a href="#cb37-10" aria-hidden="true" tabindex="-1"></a>K_tm <span class="ot">&lt;-</span> <span class="fu">exp</span>(tm_res<span class="sc">$</span>par[<span class="st">"K"</span>])</span>
+<span id="cb37-11"><a href="#cb37-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb37-12"><a href="#cb37-12" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"True params:   r=4.5   K=210</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>True params:   r=4.5   K=210</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb39"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb39-1"><a href="#cb39-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"TM estimates:  r="</span>, <span class="fu">round</span>(r_tm, <span class="dv">3</span>), <span class="st">"  K="</span>, <span class="fu">round</span>(K_tm, <span class="dv">3</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>TM estimates:  r= 0.47   K= 231.28 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb41"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb41-1"><a href="#cb41-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Converged:"</span>, tm_res<span class="sc">$</span>convergence <span class="sc">==</span> <span class="dv">0</span>, <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Converged: TRUE </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb43"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb43-1"><a href="#cb43-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"-logLik at minimum:"</span>, <span class="fu">round</span>(tm_res<span class="sc">$</span>value, <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>-logLik at minimum: 2942.672 </code></pre>
+</div>
+</div>
+</section>
+<section id="using-subplex-for-better-convergence" class="level3" data-number="3.5">
+<h3 data-number="3.5" class="anchored" data-anchor-id="using-subplex-for-better-convergence"><span class="header-section-number">3.5</span> Using <code>subplex</code> for Better Convergence</h3>
+<p>The <code>subplex</code> package often outperforms Nelder-Mead for smooth objectives:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb45"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb45-1"><a href="#cb45-1" aria-hidden="true" tabindex="-1"></a><span class="co"># install.packages("subplex")</span></span>
+<span id="cb45-2"><a href="#cb45-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(subplex)</span>
+<span id="cb45-3"><a href="#cb45-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb45-4"><a href="#cb45-4" aria-hidden="true" tabindex="-1"></a>tm_res_sp <span class="ot">&lt;-</span> <span class="fu">subplex</span>(</span>
+<span id="cb45-5"><a href="#cb45-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">par=</span><span class="fu">log</span>(<span class="fu">c</span>(<span class="at">r=</span><span class="fl">3.0</span>, <span class="at">K=</span><span class="fl">180.0</span>)),</span>
+<span id="cb45-6"><a href="#cb45-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">fn=</span>tm_obj,</span>
+<span id="cb45-7"><a href="#cb45-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">control=</span><span class="fu">list</span>(<span class="at">maxit=</span><span class="dv">1000</span>)</span>
+<span id="cb45-8"><a href="#cb45-8" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb45-9"><a href="#cb45-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb45-10"><a href="#cb45-10" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"subplex r:"</span>, <span class="fu">round</span>(<span class="fu">exp</span>(tm_res_sp<span class="sc">$</span>par[<span class="st">"r"</span>]), <span class="dv">3</span>),</span>
+<span id="cb45-11"><a href="#cb45-11" aria-hidden="true" tabindex="-1"></a>    <span class="st">"  K:"</span>, <span class="fu">round</span>(<span class="fu">exp</span>(tm_res_sp<span class="sc">$</span>par[<span class="st">"K"</span>]), <span class="dv">3</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="how-traj_objfun-works" class="level3" data-number="3.6">
+<h3 data-number="3.6" class="anchored" data-anchor-id="how-traj_objfun-works"><span class="header-section-number">3.6</span> How <code>traj_objfun</code> Works</h3>
+<p>Internally, the objective function:</p>
+<ol type="1">
+<li>Updates the model parameters with the proposed values (after applying the inverse parameter transformation via <code>from_estimation_scale</code>).</li>
+<li>Calls <code>trajectory()</code> to compute the deterministic skeleton trajectory.</li>
+<li>Evaluates <code>dmeasure</code> at each observation time point along the trajectory.</li>
+<li>Returns the negated sum of log-densities.</li>
+</ol>
+<p>The object is <strong>stateful</strong>: it caches the last parameter values and log-likelihood, which can be retrieved with <code>coef()</code> and <code>logLik()</code> after calling the function.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb46"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb46-1"><a href="#cb46-1" aria-hidden="true" tabindex="-1"></a><span class="co"># After optimisation, query the cached state</span></span>
+<span id="cb46-2"><a href="#cb46-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Cached params: r ="</span>, <span class="fu">exp</span>(<span class="fu">coef</span>(tm_obj, <span class="st">"r"</span>)),</span>
+<span id="cb46-3"><a href="#cb46-3" aria-hidden="true" tabindex="-1"></a>    <span class="st">"  K ="</span>, <span class="fu">exp</span>(<span class="fu">coef</span>(tm_obj, <span class="st">"K"</span>)), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Cached params: r = 1.597845   K = 2.706087e+100 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb48"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb48-1"><a href="#cb48-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Cached logLik:"</span>, <span class="fu">logLik</span>(tm_obj), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Cached logLik: -2942.672 </code></pre>
+</div>
+</div>
+</section>
+<section id="comparing-trajectory-and-particle-filter" class="level3" data-number="3.7">
+<h3 data-number="3.7" class="anchored" data-anchor-id="comparing-trajectory-and-particle-filter"><span class="header-section-number">3.7</span> Comparing Trajectory and Particle Filter</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb50"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb50-1"><a href="#cb50-1" aria-hidden="true" tabindex="-1"></a>pf_gomp <span class="ot">&lt;-</span> <span class="fu">pfilter</span>(P_gomp, <span class="at">Np=</span><span class="dv">500</span>)</span>
+<span id="cb50-2"><a href="#cb50-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Particle filter log-lik:  "</span>, <span class="fu">round</span>(<span class="fu">logLik</span>(pf_gomp), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Particle filter log-lik:   -654.9706 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb52"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb52-1"><a href="#cb52-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Trajectory matching -Q:   "</span>, <span class="fu">round</span>(<span class="sc">-</span>val_true, <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Trajectory matching -Q:    -2994.675 </code></pre>
+</div>
+</div>
+<p>The trajectory matching value approximates the true log-likelihood when process noise is small. For the Gompertz model with <code>sigma=0.7</code> (moderate noise) there will be a visible discrepancy; with <code>sigma=0.01</code> they would agree closely.</p>
+<hr>
+</section>
+</section>
+<section id="ensemble-kalman-filters" class="level2" data-number="4">
+<h2 data-number="4" class="anchored" data-anchor-id="ensemble-kalman-filters"><span class="header-section-number">4</span> Ensemble Kalman Filters</h2>
+<section id="overview" class="level3" data-number="4.1">
+<h3 data-number="4.1" class="anchored" data-anchor-id="overview"><span class="header-section-number">4.1</span> Overview</h3>
+<p>The Ensemble Kalman Filter (EnKF; Evensen 1994) is a Monte Carlo implementation of the Kalman filter that represents the filtering distribution by an ensemble of <span class="math inline">\(N_p\)</span> particles propagated through the model dynamics. Unlike the sequential Monte Carlo particle filter, the EnKF performs a linear-Gaussian update step rather than importance weighting and resampling, making it:</p>
+<ul>
+<li>More stable in high dimensions (no weight collapse).</li>
+<li>Computationally cheaper per ensemble member.</li>
+<li>Less accurate for strongly nonlinear or non-Gaussian models.</li>
+</ul>
+</section>
+<section id="required-components-emeasure-and-vmeasure" class="level3" data-number="4.2">
+<h3 data-number="4.2" class="anchored" data-anchor-id="required-components-emeasure-and-vmeasure"><span class="header-section-number">4.2</span> Required Components: <code>emeasure</code> and <code>vmeasure</code></h3>
+<p>The EnKF update uses the <strong>expected observation</strong> and <strong>observation covariance</strong> implied by the current ensemble. You must provide two additional model components:</p>
+<ul>
+<li><code>emeasure</code> — a function computing <span class="math inline">\(h(x) = \mathbb{E}[y \mid x]\)</span> (the measurement mean). For <code>pomp</code>, this is specified via the <code>emeasure</code> argument and should return the expected observation vector.</li>
+<li><code>vmeasure</code> — a function computing <span class="math inline">\(R\)</span> (the measurement noise covariance matrix, <span class="math inline">\(n_\text{obs} \times n_\text{obs}\)</span>).</li>
+</ul>
+<p>The Gompertz model’s C-level <code>_gompertz_normal_emeasure</code> and <code>_gompertz_normal_vmeasure</code> are already compiled into the package, so <code>enkf</code> and <code>eakf</code> work out of the box:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb54"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb54-1"><a href="#cb54-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Note: the built-in gompertz model uses a log-normal measurement model,</span></span>
+<span id="cb54-2"><a href="#cb54-2" aria-hidden="true" tabindex="-1"></a><span class="co"># which can produce a degenerate vmeasure for EnKF.  We demonstrate</span></span>
+<span id="cb54-3"><a href="#cb54-3" aria-hidden="true" tabindex="-1"></a><span class="co"># EnKF/EAKF on a custom linear-Gaussian model below instead.</span></span>
+<span id="cb54-4"><a href="#cb54-4" aria-hidden="true" tabindex="-1"></a>result_enkf <span class="ot">&lt;-</span> <span class="fu">enkf</span>(P_gomp, <span class="at">Np=</span><span class="dv">200</span>)</span>
+<span id="cb54-5"><a href="#cb54-5" aria-hidden="true" tabindex="-1"></a>result_eakf <span class="ot">&lt;-</span> <span class="fu">eakf</span>(P_gomp, <span class="at">Np=</span><span class="dv">200</span>)</span>
+<span id="cb54-6"><a href="#cb54-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb54-7"><a href="#cb54-7" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"EnKF log-likelihood:"</span>, <span class="fu">round</span>(<span class="fu">logLik</span>(result_enkf), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span>
+<span id="cb54-8"><a href="#cb54-8" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"EAKF log-likelihood:"</span>, <span class="fu">round</span>(<span class="fu">logLik</span>(result_eakf), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="the-kalman-update-equations" class="level3" data-number="4.3">
+<h3 data-number="4.3" class="anchored" data-anchor-id="the-kalman-update-equations"><span class="header-section-number">4.3</span> The Kalman Update Equations</h3>
+<p>Let <span class="math inline">\(\{X_j^-\}_{j=1}^{N_p}\)</span> be the predicted ensemble (after propagating through <code>rprocess</code>) and <span class="math inline">\(\bar{X}^- = N_p^{-1}\sum_j X_j^-\)</span> be its mean.</p>
+<p><strong>EnKF</strong> (perturbed observations; Burgers et al.&nbsp;1998):</p>
+<p><span class="math display">\[
+\Sigma_{XY} = \frac{1}{N_p-1}\sum_j (X_j^- - \bar{X}^-)(Y_j^- - \bar{Y}^-)^\top,
+\quad
+\Sigma_{YY} = \frac{1}{N_p-1}\sum_j (Y_j^- - \bar{Y}^-)(Y_j^- - \bar{Y}^-)^\top + R,
+\]</span></p>
+<p><span class="math display">\[
+K = \Sigma_{YY}^{-1}\Sigma_{XY}^\top, \qquad
+X_j^+ = X_j^- + K^\top(y_\text{obs} + \varepsilon_j - Y_j^-), \quad \varepsilon_j \sim \mathcal{N}(0, R).
+\]</span></p>
+<p><strong>EAKF</strong> (ensemble adjustment; Anderson 2001): replaces perturbed observations with a deterministic ensemble adjustment matrix <span class="math inline">\(B\)</span> such that the updated ensemble covariance equals the Kalman posterior covariance exactly.</p>
+</section>
+<section id="building-a-linear-gaussian-model-from-scratch" class="level3" data-number="4.4">
+<h3 data-number="4.4" class="anchored" data-anchor-id="building-a-linear-gaussian-model-from-scratch"><span class="header-section-number">4.4</span> Building a Linear-Gaussian Model from Scratch</h3>
+<p>For a custom model with <code>emeasure</code> and <code>vmeasure</code>, we construct a simple random walk:</p>
+<p><span class="math display">\[
+x_t = x_{t-1} + \eta_t, \quad \eta_t \sim \mathcal{N}(0, \sigma_p^2), \qquad
+y_t = x_t + \varepsilon_t, \quad \varepsilon_t \sim \mathcal{N}(0, \sigma_m^2).
+\]</span></p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb55"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb55-1"><a href="#cb55-1" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">42</span>)</span>
+<span id="cb55-2"><a href="#cb55-2" aria-hidden="true" tabindex="-1"></a>sigma_p <span class="ot">&lt;-</span> <span class="fl">1.0</span></span>
+<span id="cb55-3"><a href="#cb55-3" aria-hidden="true" tabindex="-1"></a>sigma_m <span class="ot">&lt;-</span> <span class="fl">0.5</span></span>
+<span id="cb55-4"><a href="#cb55-4" aria-hidden="true" tabindex="-1"></a>n_obs   <span class="ot">&lt;-</span> <span class="dv">30</span></span>
+<span id="cb55-5"><a href="#cb55-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb55-6"><a href="#cb55-6" aria-hidden="true" tabindex="-1"></a>x_true <span class="ot">&lt;-</span> <span class="fu">cumsum</span>(<span class="fu">rnorm</span>(n_obs, <span class="at">sd=</span>sigma_p))</span>
+<span id="cb55-7"><a href="#cb55-7" aria-hidden="true" tabindex="-1"></a>y_obs  <span class="ot">&lt;-</span> x_true <span class="sc">+</span> <span class="fu">rnorm</span>(n_obs, <span class="at">sd=</span>sigma_m)</span>
+<span id="cb55-8"><a href="#cb55-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb55-9"><a href="#cb55-9" aria-hidden="true" tabindex="-1"></a>lg_data <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(<span class="at">time=</span><span class="fu">seq_len</span>(n_obs), <span class="at">y=</span>y_obs)</span>
+<span id="cb55-10"><a href="#cb55-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb55-11"><a href="#cb55-11" aria-hidden="true" tabindex="-1"></a>P_lg <span class="ot">&lt;-</span> <span class="fu">pomp</span>(</span>
+<span id="cb55-12"><a href="#cb55-12" aria-hidden="true" tabindex="-1"></a>  <span class="at">data=</span>lg_data,</span>
+<span id="cb55-13"><a href="#cb55-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">times=</span><span class="st">"time"</span>, <span class="at">t0=</span><span class="dv">0</span>,</span>
+<span id="cb55-14"><a href="#cb55-14" aria-hidden="true" tabindex="-1"></a>  <span class="at">params=</span><span class="fu">c</span>(<span class="at">sigma_p=</span>sigma_p, <span class="at">sigma_m=</span>sigma_m, <span class="at">x0=</span><span class="fl">0.0</span>),</span>
+<span id="cb55-15"><a href="#cb55-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">rinit=</span><span class="fu">Csnippet</span>(<span class="st">"x = x0 + rnorm(0, 0.1);"</span>),</span>
+<span id="cb55-16"><a href="#cb55-16" aria-hidden="true" tabindex="-1"></a>  <span class="at">rprocess=</span><span class="fu">discrete_time</span>(</span>
+<span id="cb55-17"><a href="#cb55-17" aria-hidden="true" tabindex="-1"></a>    <span class="fu">Csnippet</span>(<span class="st">"x = x + rnorm(0, sigma_p);"</span>),</span>
+<span id="cb55-18"><a href="#cb55-18" aria-hidden="true" tabindex="-1"></a>    <span class="at">delta.t=</span><span class="dv">1</span></span>
+<span id="cb55-19"><a href="#cb55-19" aria-hidden="true" tabindex="-1"></a>  ),</span>
+<span id="cb55-20"><a href="#cb55-20" aria-hidden="true" tabindex="-1"></a>  <span class="co"># emeasure: expected observation given state</span></span>
+<span id="cb55-21"><a href="#cb55-21" aria-hidden="true" tabindex="-1"></a>  <span class="at">emeasure=</span><span class="fu">Csnippet</span>(<span class="st">"E_y = x;"</span>),</span>
+<span id="cb55-22"><a href="#cb55-22" aria-hidden="true" tabindex="-1"></a>  <span class="co"># vmeasure: obs noise covariance (1x1 matrix)</span></span>
+<span id="cb55-23"><a href="#cb55-23" aria-hidden="true" tabindex="-1"></a>  <span class="at">vmeasure=</span><span class="fu">Csnippet</span>(<span class="st">"V_y_y = sigma_m * sigma_m;"</span>),</span>
+<span id="cb55-24"><a href="#cb55-24" aria-hidden="true" tabindex="-1"></a>  <span class="at">dmeasure=</span><span class="fu">Csnippet</span>(<span class="st">"lik = dnorm(y, x, sigma_m, give_log);"</span>),</span>
+<span id="cb55-25"><a href="#cb55-25" aria-hidden="true" tabindex="-1"></a>  <span class="at">statenames=</span><span class="st">"x"</span>,</span>
+<span id="cb55-26"><a href="#cb55-26" aria-hidden="true" tabindex="-1"></a>  <span class="at">obsnames=</span><span class="st">"y"</span>,</span>
+<span id="cb55-27"><a href="#cb55-27" aria-hidden="true" tabindex="-1"></a>  <span class="at">paramnames=</span><span class="fu">c</span>(<span class="st">"sigma_p"</span>,<span class="st">"sigma_m"</span>,<span class="st">"x0"</span>)</span>
+<span id="cb55-28"><a href="#cb55-28" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb55-29"><a href="#cb55-29" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb55-30"><a href="#cb55-30" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Model built successfully</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Model built successfully</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb57"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb57-1"><a href="#cb57-1" aria-hidden="true" tabindex="-1"></a>result_enkf_lg <span class="ot">&lt;-</span> <span class="fu">enkf</span>(P_lg, <span class="at">Np=</span><span class="dv">200</span>)</span>
+<span id="cb57-2"><a href="#cb57-2" aria-hidden="true" tabindex="-1"></a>result_eakf_lg <span class="ot">&lt;-</span> <span class="fu">eakf</span>(P_lg, <span class="at">Np=</span><span class="dv">200</span>)</span>
+<span id="cb57-3"><a href="#cb57-3" aria-hidden="true" tabindex="-1"></a>pf_lg           <span class="ot">&lt;-</span> <span class="fu">pfilter</span>(P_lg, <span class="at">Np=</span><span class="dv">1000</span>)</span>
+<span id="cb57-4"><a href="#cb57-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb57-5"><a href="#cb57-5" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Particle filter log-lik:"</span>, <span class="fu">round</span>(<span class="fu">logLik</span>(pf_lg), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Particle filter log-lik: -53.278 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb59"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb59-1"><a href="#cb59-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"EnKF log-lik:           "</span>, <span class="fu">round</span>(<span class="fu">logLik</span>(result_enkf_lg), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>EnKF log-lik:            -53.4727 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb61"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb61-1"><a href="#cb61-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"EAKF log-lik:           "</span>, <span class="fu">round</span>(<span class="fu">logLik</span>(result_eakf_lg), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>EAKF log-lik:            -53.5676 </code></pre>
+</div>
+</div>
+<p>For this linear-Gaussian model, all three estimates should be similar (the Kalman filter is exact here). The particle filter estimate has Monte Carlo variance; the EnKF/EAKF estimates are more stable.</p>
+</section>
+<section id="inspecting-filter-output" class="level3" data-number="4.5">
+<h3 data-number="4.5" class="anchored" data-anchor-id="inspecting-filter-output"><span class="header-section-number">4.5</span> Inspecting Filter Output</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb63"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb63-1"><a href="#cb63-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Extract filter means as data frame</span></span>
+<span id="cb63-2"><a href="#cb63-2" aria-hidden="true" tabindex="-1"></a>df_enkf <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(result_enkf_lg)</span>
+<span id="cb63-3"><a href="#cb63-3" aria-hidden="true" tabindex="-1"></a>df_eakf <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(result_eakf_lg)</span>
+<span id="cb63-4"><a href="#cb63-4" aria-hidden="true" tabindex="-1"></a><span class="fu">head</span>(df_enkf)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>  time        y cond.logLik pred.mean.x filter.mean.x forecast.y
+1    1 1.598684   -2.056161   0.0140462      1.246214  0.0140462
+2    2 1.158679   -1.077939   1.0826739      1.181883  1.0826739
+3    3 1.686940   -1.173563   1.1822806      1.563700  1.1822806
+4    4 1.497788   -1.144138   1.6413454      1.544385  1.6413454
+5    5 2.458997   -1.411291   1.5008165      2.262295  1.5008165
+6    6 1.241891   -1.531982   2.3561905      1.455113  2.3561905</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb65"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb65-1"><a href="#cb65-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Compare filtered states to truth</span></span>
+<span id="cb65-2"><a href="#cb65-2" aria-hidden="true" tabindex="-1"></a>df_enkf <span class="sc">|&gt;</span></span>
+<span id="cb65-3"><a href="#cb65-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">select</span>(time, filter.mean.x, pred.mean.x) <span class="sc">|&gt;</span></span>
+<span id="cb65-4"><a href="#cb65-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">pivot_longer</span>(<span class="sc">-</span>time, <span class="at">names_to=</span><span class="st">"type"</span>, <span class="at">values_to=</span><span class="st">"x"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb65-5"><a href="#cb65-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">bind_rows</span>(<span class="fu">data.frame</span>(<span class="at">time=</span><span class="fu">seq_len</span>(n_obs), <span class="at">x=</span>x_true, <span class="at">type=</span><span class="st">"true"</span>)) <span class="sc">|&gt;</span></span>
+<span id="cb65-6"><a href="#cb65-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x=</span>time, <span class="at">y=</span>x, <span class="at">colour=</span>type, <span class="at">linetype=</span>type)) <span class="sc">+</span></span>
+<span id="cb65-7"><a href="#cb65-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(<span class="at">linewidth=</span><span class="fl">0.9</span>) <span class="sc">+</span></span>
+<span id="cb65-8"><a href="#cb65-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_colour_manual</span>(</span>
+<span id="cb65-9"><a href="#cb65-9" aria-hidden="true" tabindex="-1"></a>    <span class="at">values=</span><span class="fu">c</span>(<span class="at">filter.mean.x=</span><span class="st">"steelblue"</span>, <span class="at">pred.mean.x=</span><span class="st">"orange"</span>, <span class="at">true=</span><span class="st">"black"</span>),</span>
+<span id="cb65-10"><a href="#cb65-10" aria-hidden="true" tabindex="-1"></a>    <span class="at">labels=</span><span class="fu">c</span>(<span class="st">"EnKF filter"</span>, <span class="st">"Prediction"</span>, <span class="st">"True state"</span>)</span>
+<span id="cb65-11"><a href="#cb65-11" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb65-12"><a href="#cb65-12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_linetype_manual</span>(</span>
+<span id="cb65-13"><a href="#cb65-13" aria-hidden="true" tabindex="-1"></a>    <span class="at">values=</span><span class="fu">c</span>(<span class="at">filter.mean.x=</span><span class="st">"solid"</span>, <span class="at">pred.mean.x=</span><span class="st">"dashed"</span>, <span class="at">true=</span><span class="st">"solid"</span>),</span>
+<span id="cb65-14"><a href="#cb65-14" aria-hidden="true" tabindex="-1"></a>    <span class="at">labels=</span><span class="fu">c</span>(<span class="st">"EnKF filter"</span>, <span class="st">"Prediction"</span>, <span class="st">"True state"</span>)</span>
+<span id="cb65-15"><a href="#cb65-15" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb65-16"><a href="#cb65-16" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(<span class="at">x=</span><span class="st">"Time"</span>, <span class="at">y=</span><span class="st">"State x"</span>, <span class="at">colour=</span><span class="cn">NULL</span>, <span class="at">linetype=</span><span class="cn">NULL</span>,</span>
+<span id="cb65-17"><a href="#cb65-17" aria-hidden="true" tabindex="-1"></a>       <span class="at">title=</span><span class="st">"EnKF filtering for a linear-Gaussian model"</span>) <span class="sc">+</span></span>
+<span id="cb65-18"><a href="#cb65-18" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="06_advanced_files/figure-html/enkf-plot-1.png" class="img-fluid figure-img" width="768"></p>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb66"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb66-1"><a href="#cb66-1" aria-hidden="true" tabindex="-1"></a>filter_x <span class="ot">&lt;-</span> df_enkf<span class="sc">$</span>filter.mean.x</span>
+<span id="cb66-2"><a href="#cb66-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"RMSE (EnKF filter mean vs true):"</span>, <span class="fu">round</span>(<span class="fu">sqrt</span>(<span class="fu">mean</span>((filter_x <span class="sc">-</span> x_true)<span class="sc">^</span><span class="dv">2</span>)), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>RMSE (EnKF filter mean vs true): 0.529 </code></pre>
+</div>
+</div>
+</section>
+<section id="conditional-log-likelihood-profile" class="level3" data-number="4.6">
+<h3 data-number="4.6" class="anchored" data-anchor-id="conditional-log-likelihood-profile"><span class="header-section-number">4.6</span> Conditional Log-Likelihood Profile</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb68"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb68-1"><a href="#cb68-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Compare conditional log-likelihoods across time</span></span>
+<span id="cb68-2"><a href="#cb68-2" aria-hidden="true" tabindex="-1"></a><span class="fu">tibble</span>(</span>
+<span id="cb68-3"><a href="#cb68-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">time=</span><span class="fu">seq_len</span>(n_obs),</span>
+<span id="cb68-4"><a href="#cb68-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">EnKF=</span><span class="fu">cond_logLik</span>(result_enkf_lg),</span>
+<span id="cb68-5"><a href="#cb68-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">EAKF=</span><span class="fu">cond_logLik</span>(result_eakf_lg)</span>
+<span id="cb68-6"><a href="#cb68-6" aria-hidden="true" tabindex="-1"></a>) <span class="sc">|&gt;</span></span>
+<span id="cb68-7"><a href="#cb68-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">pivot_longer</span>(<span class="sc">-</span>time, <span class="at">names_to=</span><span class="st">"method"</span>, <span class="at">values_to=</span><span class="st">"cll"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb68-8"><a href="#cb68-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x=</span>time, <span class="at">y=</span>cll, <span class="at">colour=</span>method)) <span class="sc">+</span></span>
+<span id="cb68-9"><a href="#cb68-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(<span class="at">linewidth=</span><span class="fl">0.9</span>) <span class="sc">+</span></span>
+<span id="cb68-10"><a href="#cb68-10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(<span class="at">x=</span><span class="st">"Time"</span>, <span class="at">y=</span><span class="st">"Conditional log-likelihood"</span>,</span>
+<span id="cb68-11"><a href="#cb68-11" aria-hidden="true" tabindex="-1"></a>       <span class="at">title=</span><span class="st">"Per-step conditional log-likelihoods: EnKF vs EAKF"</span>,</span>
+<span id="cb68-12"><a href="#cb68-12" aria-hidden="true" tabindex="-1"></a>       <span class="at">colour=</span><span class="cn">NULL</span>) <span class="sc">+</span></span>
+<span id="cb68-13"><a href="#cb68-13" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="06_advanced_files/figure-html/enkf-condloglik-1.png" class="img-fluid figure-img" width="768"></p>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section id="when-to-use-enkf-vs-particle-filter" class="level3" data-number="4.7">
+<h3 data-number="4.7" class="anchored" data-anchor-id="when-to-use-enkf-vs-particle-filter"><span class="header-section-number">4.7</span> When to Use EnKF vs Particle Filter</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 33%">
+<col style="width: 33%">
+<col style="width: 33%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Criterion</th>
+<th>EnKF/EAKF</th>
+<th>Particle Filter</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Model nonlinearity</td>
+<td>Mild</td>
+<td>Arbitrary</td>
+</tr>
+<tr class="even">
+<td>Observation model</td>
+<td>Requires <code>emeasure</code>/<code>vmeasure</code></td>
+<td>Requires <code>dmeasure</code></td>
+</tr>
+<tr class="odd">
+<td>Dimension of state</td>
+<td>Scales well</td>
+<td>Suffers in high dim</td>
+</tr>
+<tr class="even">
+<td>Non-Gaussian noise</td>
+<td>Approximate</td>
+<td>Exact (asymptotically)</td>
+</tr>
+<tr class="odd">
+<td>Computational cost</td>
+<td><span class="math inline">\(O(N_p \cdot n_\text{obs})\)</span></td>
+<td><span class="math inline">\(O(N_p \cdot T)\)</span></td>
+</tr>
+<tr class="even">
+<td>Deterministic update</td>
+<td>Yes (EAKF)</td>
+<td>No</td>
+</tr>
+</tbody>
+</table>
+<p>Use EnKF/EAKF when your model is approximately linear-Gaussian and you need fast filtering in moderate-to-high state dimensions. Use the particle filter when the model is strongly nonlinear or observation noise is non-Gaussian.</p>
+<hr>
+</section>
+</section>
+<section id="weighted-particle-filter" class="level2" data-number="5">
+<h2 data-number="5" class="anchored" data-anchor-id="weighted-particle-filter"><span class="header-section-number">5</span> Weighted Particle Filter</h2>
+<section id="motivation-2" class="level3" data-number="5.1">
+<h3 data-number="5.1" class="anchored" data-anchor-id="motivation-2"><span class="header-section-number">5.1</span> Motivation</h3>
+<p>The standard particle filter (bootstrap filter) resamples at every time step. This is safe but wasteful: after a resampling step the effective sample size (ESS) drops, and if the likelihood is smooth from one step to the next, the resampling introduces unnecessary Monte Carlo variance.</p>
+<p>The <strong>weighted particle filter</strong> (wpfilter; Fearnhead &amp; Clifford 2003) defers resampling until the ESS falls below a trigger threshold, and then resamples to a target ESS level using <strong>power resampling</strong>:</p>
+<p><span class="math display">\[
+w_j^\text{resamp} \propto w_j^{1-\tau}, \qquad
+w_j^\text{post} = w_j^{\tau},
+\]</span></p>
+<p>where <span class="math inline">\(\tau \in (0,1)\)</span> is the <code>target</code> parameter. Setting <code>trigger=1.0</code> recovers the standard particle filter (resample every step).</p>
+</section>
+<section id="mathematical-detail" class="level3" data-number="5.2">
+<h3 data-number="5.2" class="anchored" data-anchor-id="mathematical-detail"><span class="header-section-number">5.2</span> Mathematical Detail</h3>
+<p>Let <span class="math inline">\(W_j^{(k)}\)</span> be the accumulated log-weight of particle <span class="math inline">\(j\)</span> after step <span class="math inline">\(k\)</span>. The ESS is estimated as</p>
+<p><span class="math display">\[
+\text{ESS}^{(k)} = \frac{\left(\sum_j w_j^{(k)}\right)^2}{\sum_j \left(w_j^{(k)}\right)^2},
+\quad w_j^{(k)} = \exp(W_j^{(k)} - \max_i W_i^{(k)}).
+\]</span></p>
+<p>Resampling is triggered when $^{(k)} / N_p &lt; $ <code>trigger</code>.</p>
+</section>
+<section id="building-the-example" class="level3" data-number="5.3">
+<h3 data-number="5.3" class="anchored" data-anchor-id="building-the-example"><span class="header-section-number">5.3</span> Building the Example</h3>
+<p>We construct a branching-process model with negative-binomial observations:</p>
+<p><span class="math display">\[
+x_t \mid x_{t-1} \sim \text{Poisson}(a \cdot x_{t-1}), \qquad
+y_t \mid x_t \sim \text{NegBin}(k, k/(k+x_t)).
+\]</span></p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb69"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb69-1"><a href="#cb69-1" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">263260083</span>)</span>
+<span id="cb69-2"><a href="#cb69-2" aria-hidden="true" tabindex="-1"></a>a_true <span class="ot">&lt;-</span> <span class="fl">1.5</span></span>
+<span id="cb69-3"><a href="#cb69-3" aria-hidden="true" tabindex="-1"></a>k_true <span class="ot">&lt;-</span> <span class="fl">7.0</span></span>
+<span id="cb69-4"><a href="#cb69-4" aria-hidden="true" tabindex="-1"></a>x0_true <span class="ot">&lt;-</span> <span class="fl">5.0</span></span>
+<span id="cb69-5"><a href="#cb69-5" aria-hidden="true" tabindex="-1"></a>n_wp <span class="ot">&lt;-</span> <span class="dv">20</span></span>
+<span id="cb69-6"><a href="#cb69-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb69-7"><a href="#cb69-7" aria-hidden="true" tabindex="-1"></a>x_wp <span class="ot">&lt;-</span> <span class="fu">integer</span>(n_wp <span class="sc">+</span> <span class="dv">1</span>)</span>
+<span id="cb69-8"><a href="#cb69-8" aria-hidden="true" tabindex="-1"></a>x_wp[<span class="dv">1</span>] <span class="ot">&lt;-</span> <span class="fu">rpois</span>(<span class="dv">1</span>, x0_true)</span>
+<span id="cb69-9"><a href="#cb69-9" aria-hidden="true" tabindex="-1"></a><span class="cf">for</span> (i <span class="cf">in</span> <span class="fu">seq_len</span>(n_wp)) {</span>
+<span id="cb69-10"><a href="#cb69-10" aria-hidden="true" tabindex="-1"></a>  x_wp[i<span class="sc">+</span><span class="dv">1</span>] <span class="ot">&lt;-</span> <span class="fu">rpois</span>(<span class="dv">1</span>, a_true <span class="sc">*</span> x_wp[i])</span>
+<span id="cb69-11"><a href="#cb69-11" aria-hidden="true" tabindex="-1"></a>}</span>
+<span id="cb69-12"><a href="#cb69-12" aria-hidden="true" tabindex="-1"></a>y_wp <span class="ot">&lt;-</span> <span class="fu">rnbinom</span>(n_wp, <span class="at">size=</span>k_true, <span class="at">mu=</span>x_wp[<span class="dv">2</span><span class="sc">:</span>(n_wp<span class="sc">+</span><span class="dv">1</span>)])</span>
+<span id="cb69-13"><a href="#cb69-13" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb69-14"><a href="#cb69-14" aria-hidden="true" tabindex="-1"></a>wp_data <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(<span class="at">time=</span><span class="dv">0</span><span class="sc">:</span>n_wp, <span class="at">y=</span><span class="fu">c</span>(<span class="cn">NA</span>, y_wp))</span>
+<span id="cb69-15"><a href="#cb69-15" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb69-16"><a href="#cb69-16" aria-hidden="true" tabindex="-1"></a>P_wp <span class="ot">&lt;-</span> <span class="fu">pomp</span>(</span>
+<span id="cb69-17"><a href="#cb69-17" aria-hidden="true" tabindex="-1"></a>  <span class="at">data=</span>wp_data,</span>
+<span id="cb69-18"><a href="#cb69-18" aria-hidden="true" tabindex="-1"></a>  <span class="at">times=</span><span class="st">"time"</span>, <span class="at">t0=</span><span class="dv">0</span>,</span>
+<span id="cb69-19"><a href="#cb69-19" aria-hidden="true" tabindex="-1"></a>  <span class="at">params=</span><span class="fu">c</span>(<span class="at">a=</span>a_true, <span class="at">k=</span>k_true, <span class="at">x0=</span>x0_true),</span>
+<span id="cb69-20"><a href="#cb69-20" aria-hidden="true" tabindex="-1"></a>  <span class="at">rinit=</span><span class="fu">Csnippet</span>(<span class="st">"x = rpois(x0);"</span>),</span>
+<span id="cb69-21"><a href="#cb69-21" aria-hidden="true" tabindex="-1"></a>  <span class="at">rprocess=</span><span class="fu">discrete_time</span>(</span>
+<span id="cb69-22"><a href="#cb69-22" aria-hidden="true" tabindex="-1"></a>    <span class="fu">Csnippet</span>(<span class="st">"x = rpois(a * x);"</span>),</span>
+<span id="cb69-23"><a href="#cb69-23" aria-hidden="true" tabindex="-1"></a>    <span class="at">delta.t=</span><span class="dv">1</span></span>
+<span id="cb69-24"><a href="#cb69-24" aria-hidden="true" tabindex="-1"></a>  ),</span>
+<span id="cb69-25"><a href="#cb69-25" aria-hidden="true" tabindex="-1"></a>  <span class="at">dmeasure=</span><span class="fu">Csnippet</span>(<span class="st">"</span></span>
+<span id="cb69-26"><a href="#cb69-26" aria-hidden="true" tabindex="-1"></a><span class="st">    if (ISNA(y)) {</span></span>
+<span id="cb69-27"><a href="#cb69-27" aria-hidden="true" tabindex="-1"></a><span class="st">      lik = (give_log) ? 0 : 1;</span></span>
+<span id="cb69-28"><a href="#cb69-28" aria-hidden="true" tabindex="-1"></a><span class="st">    } else {</span></span>
+<span id="cb69-29"><a href="#cb69-29" aria-hidden="true" tabindex="-1"></a><span class="st">      lik = dnbinom_mu(y, k, x, give_log);</span></span>
+<span id="cb69-30"><a href="#cb69-30" aria-hidden="true" tabindex="-1"></a><span class="st">    }</span></span>
+<span id="cb69-31"><a href="#cb69-31" aria-hidden="true" tabindex="-1"></a><span class="st">  "</span>),</span>
+<span id="cb69-32"><a href="#cb69-32" aria-hidden="true" tabindex="-1"></a>  <span class="at">statenames=</span><span class="st">"x"</span>,</span>
+<span id="cb69-33"><a href="#cb69-33" aria-hidden="true" tabindex="-1"></a>  <span class="at">obsnames=</span><span class="st">"y"</span>,</span>
+<span id="cb69-34"><a href="#cb69-34" aria-hidden="true" tabindex="-1"></a>  <span class="at">paramnames=</span><span class="fu">c</span>(<span class="st">"a"</span>,<span class="st">"k"</span>,<span class="st">"x0"</span>)</span>
+<span id="cb69-35"><a href="#cb69-35" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb69-36"><a href="#cb69-36" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb69-37"><a href="#cb69-37" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Data generated:"</span>, <span class="fu">length</span>(<span class="fu">time</span>(P_wp)), <span class="st">"time points</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Data generated: 21 time points</code></pre>
+</div>
+</div>
+</section>
+<section id="running-wpfilter" class="level3" data-number="5.4">
+<h3 data-number="5.4" class="anchored" data-anchor-id="running-wpfilter"><span class="header-section-number">5.4</span> Running <code>wpfilter()</code></h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb71"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb71-1"><a href="#cb71-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Standard particle filter (trigger=1.0)</span></span>
+<span id="cb71-2"><a href="#cb71-2" aria-hidden="true" tabindex="-1"></a>result_pf  <span class="ot">&lt;-</span> <span class="fu">wpfilter</span>(P_wp, <span class="at">Np=</span><span class="dv">500</span>, <span class="at">trigger=</span><span class="fl">1.0</span>)</span>
+<span id="cb71-3"><a href="#cb71-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb71-4"><a href="#cb71-4" aria-hidden="true" tabindex="-1"></a><span class="co"># Adaptive wpfilter (trigger=0.5)</span></span>
+<span id="cb71-5"><a href="#cb71-5" aria-hidden="true" tabindex="-1"></a>result_wpf <span class="ot">&lt;-</span> <span class="fu">wpfilter</span>(P_wp, <span class="at">Np=</span><span class="dv">500</span>, <span class="at">trigger=</span><span class="fl">0.5</span>, <span class="at">target=</span><span class="fl">0.5</span>)</span>
+<span id="cb71-6"><a href="#cb71-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb71-7"><a href="#cb71-7" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Standard PF  log-lik:"</span>, <span class="fu">round</span>(<span class="fu">logLik</span>(result_pf), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Standard PF  log-lik: -97.5214 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb73"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb73-1"><a href="#cb73-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Adaptive WPF log-lik:"</span>, <span class="fu">round</span>(<span class="fu">logLik</span>(result_wpf), <span class="dv">4</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Adaptive WPF log-lik: -93.0124 </code></pre>
+</div>
+</div>
+</section>
+<section id="ess-and-resampling-profile" class="level3" data-number="5.5">
+<h3 data-number="5.5" class="anchored" data-anchor-id="ess-and-resampling-profile"><span class="header-section-number">5.5</span> ESS and Resampling Profile</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb75"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb75-1"><a href="#cb75-1" aria-hidden="true" tabindex="-1"></a><span class="fu">tibble</span>(</span>
+<span id="cb75-2"><a href="#cb75-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">time=</span><span class="fu">time</span>(P_wp),</span>
+<span id="cb75-3"><a href="#cb75-3" aria-hidden="true" tabindex="-1"></a>  <span class="st">`</span><span class="at">Standard PF</span><span class="st">`</span><span class="ot">=</span><span class="fu">eff_sample_size</span>(result_pf),</span>
+<span id="cb75-4"><a href="#cb75-4" aria-hidden="true" tabindex="-1"></a>  <span class="st">`</span><span class="at">Adaptive WPF</span><span class="st">`</span><span class="ot">=</span><span class="fu">eff_sample_size</span>(result_wpf)</span>
+<span id="cb75-5"><a href="#cb75-5" aria-hidden="true" tabindex="-1"></a>) <span class="sc">|&gt;</span></span>
+<span id="cb75-6"><a href="#cb75-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">pivot_longer</span>(<span class="sc">-</span>time, <span class="at">names_to=</span><span class="st">"method"</span>, <span class="at">values_to=</span><span class="st">"ess"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb75-7"><a href="#cb75-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x=</span>time, <span class="at">y=</span>ess <span class="sc">/</span> <span class="dv">500</span>, <span class="at">colour=</span>method)) <span class="sc">+</span></span>
+<span id="cb75-8"><a href="#cb75-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(<span class="at">linewidth=</span><span class="fl">0.9</span>) <span class="sc">+</span></span>
+<span id="cb75-9"><a href="#cb75-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_hline</span>(<span class="at">yintercept=</span><span class="fl">0.5</span>, <span class="at">linetype=</span><span class="st">"dashed"</span>, <span class="at">colour=</span><span class="st">"grey50"</span>) <span class="sc">+</span></span>
+<span id="cb75-10"><a href="#cb75-10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb75-11"><a href="#cb75-11" aria-hidden="true" tabindex="-1"></a>    <span class="at">x=</span><span class="st">"Time"</span>, <span class="at">y=</span><span class="st">"ESS / Np"</span>,</span>
+<span id="cb75-12"><a href="#cb75-12" aria-hidden="true" tabindex="-1"></a>    <span class="at">title=</span><span class="st">"Effective sample size: standard vs adaptive particle filter"</span>,</span>
+<span id="cb75-13"><a href="#cb75-13" aria-hidden="true" tabindex="-1"></a>    <span class="at">colour=</span><span class="cn">NULL</span></span>
+<span id="cb75-14"><a href="#cb75-14" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb75-15"><a href="#cb75-15" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="06_advanced_files/figure-html/wpf-ess-plot-1.png" class="img-fluid figure-img" width="768"></p>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb76"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb76-1"><a href="#cb76-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Min ESS (standard PF):   "</span>, <span class="fu">round</span>(<span class="fu">min</span>(<span class="fu">eff_sample_size</span>(result_pf)), <span class="dv">1</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Min ESS (standard PF):    33.2 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb78"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb78-1"><a href="#cb78-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Min ESS (adaptive WPF):  "</span>, <span class="fu">round</span>(<span class="fu">min</span>(<span class="fu">eff_sample_size</span>(result_wpf)), <span class="dv">1</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Min ESS (adaptive WPF):   14 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb80"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb80-1"><a href="#cb80-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Mean ESS (standard PF):  "</span>, <span class="fu">round</span>(<span class="fu">mean</span>(<span class="fu">eff_sample_size</span>(result_pf)), <span class="dv">1</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Mean ESS (standard PF):   251.1 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb82"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb82-1"><a href="#cb82-1" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Mean ESS (adaptive WPF): "</span>, <span class="fu">round</span>(<span class="fu">mean</span>(<span class="fu">eff_sample_size</span>(result_wpf)), <span class="dv">1</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Mean ESS (adaptive WPF):  235.3 </code></pre>
+</div>
+</div>
+</section>
+<section id="conditional-log-likelihood-profile-1" class="level3" data-number="5.6">
+<h3 data-number="5.6" class="anchored" data-anchor-id="conditional-log-likelihood-profile-1"><span class="header-section-number">5.6</span> Conditional Log-Likelihood Profile</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb84"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb84-1"><a href="#cb84-1" aria-hidden="true" tabindex="-1"></a><span class="fu">tibble</span>(</span>
+<span id="cb84-2"><a href="#cb84-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">time=</span><span class="fu">time</span>(P_wp),</span>
+<span id="cb84-3"><a href="#cb84-3" aria-hidden="true" tabindex="-1"></a>  <span class="st">`</span><span class="at">Standard PF</span><span class="st">`</span><span class="ot">=</span><span class="fu">cond_logLik</span>(result_pf),</span>
+<span id="cb84-4"><a href="#cb84-4" aria-hidden="true" tabindex="-1"></a>  <span class="st">`</span><span class="at">Adaptive WPF</span><span class="st">`</span><span class="ot">=</span><span class="fu">cond_logLik</span>(result_wpf)</span>
+<span id="cb84-5"><a href="#cb84-5" aria-hidden="true" tabindex="-1"></a>) <span class="sc">|&gt;</span></span>
+<span id="cb84-6"><a href="#cb84-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">pivot_longer</span>(<span class="sc">-</span>time, <span class="at">names_to=</span><span class="st">"method"</span>, <span class="at">values_to=</span><span class="st">"cll"</span>) <span class="sc">|&gt;</span></span>
+<span id="cb84-7"><a href="#cb84-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">ggplot</span>(<span class="fu">aes</span>(<span class="at">x=</span>time, <span class="at">y=</span>cll, <span class="at">colour=</span>method)) <span class="sc">+</span></span>
+<span id="cb84-8"><a href="#cb84-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(<span class="at">linewidth=</span><span class="fl">0.9</span>) <span class="sc">+</span></span>
+<span id="cb84-9"><a href="#cb84-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(<span class="at">x=</span><span class="st">"Time"</span>, <span class="at">y=</span><span class="st">"Conditional log-likelihood"</span>,</span>
+<span id="cb84-10"><a href="#cb84-10" aria-hidden="true" tabindex="-1"></a>       <span class="at">title=</span><span class="st">"Per-step conditional log-likelihoods"</span>,</span>
+<span id="cb84-11"><a href="#cb84-11" aria-hidden="true" tabindex="-1"></a>       <span class="at">colour=</span><span class="cn">NULL</span>) <span class="sc">+</span></span>
+<span id="cb84-12"><a href="#cb84-12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="06_advanced_files/figure-html/wpf-cll-plot-1.png" class="img-fluid figure-img" width="768"></p>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section id="converting-to-a-data-frame" class="level3" data-number="5.7">
+<h3 data-number="5.7" class="anchored" data-anchor-id="converting-to-a-data-frame"><span class="header-section-number">5.7</span> Converting to a Data Frame</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb85"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb85-1"><a href="#cb85-1" aria-hidden="true" tabindex="-1"></a>df_wpf <span class="ot">&lt;-</span> <span class="fu">as.data.frame</span>(result_wpf)</span>
+<span id="cb85-2"><a href="#cb85-2" aria-hidden="true" tabindex="-1"></a><span class="fu">cat</span>(<span class="st">"Column names:"</span>, <span class="fu">paste</span>(<span class="fu">names</span>(df_wpf), <span class="at">collapse=</span><span class="st">", "</span>), <span class="st">"</span><span class="sc">\n</span><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Column names: time, y, eff.sample.size, cond.logLik </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb87"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb87-1"><a href="#cb87-1" aria-hidden="true" tabindex="-1"></a><span class="fu">head</span>(df_wpf)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>  time  y eff.sample.size cond.logLik
+1    0 NA       500.00000    0.000000
+2    1  3       326.72109   -2.488986
+3    2  6       233.89119   -2.605505
+4    3  6       426.93956   -2.637513
+5    4  5       204.67753   -3.151265
+6    5  2        62.68641   -3.753042</code></pre>
+</div>
+</div>
+</section>
+<section id="trigger-and-target-guidelines" class="level3" data-number="5.8">
+<h3 data-number="5.8" class="anchored" data-anchor-id="trigger-and-target-guidelines"><span class="header-section-number">5.8</span> Trigger and Target Guidelines</h3>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Setting</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>trigger=1.0</code></td>
+<td>Resample every step (standard bootstrap filter)</td>
+</tr>
+<tr class="even">
+<td><code>trigger=0.5</code></td>
+<td>Resample when ESS drops below 50% of <span class="math inline">\(N_p\)</span></td>
+</tr>
+<tr class="odd">
+<td><code>trigger=0.0</code></td>
+<td>Never resample (weights diverge; not useful)</td>
+</tr>
+<tr class="even">
+<td><code>target=0.5</code></td>
+<td>After resampling, aim for ESS = 50% of <span class="math inline">\(N_p\)</span></td>
+</tr>
+<tr class="odd">
+<td><code>target=1.0</code></td>
+<td>After resampling, uniform weights (multinomial resample)</td>
+</tr>
+</tbody>
+</table>
+<hr>
+</section>
+</section>
+<section id="summary-comparison" class="level2" data-number="6">
+<h2 data-number="6" class="anchored" data-anchor-id="summary-comparison"><span class="header-section-number">6</span> Summary Comparison</h2>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 25%">
+<col style="width: 25%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Method</th>
+<th>Likelihood type</th>
+<th>Requires</th>
+<th>Best for</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>pfilter</code></td>
+<td>Exact (MC)</td>
+<td><code>dmeasure</code></td>
+<td>General nonlinear models</td>
+</tr>
+<tr class="even">
+<td><code>wpfilter</code></td>
+<td>Exact (MC, adaptive)</td>
+<td><code>dmeasure</code></td>
+<td>Smooth likelihoods</td>
+</tr>
+<tr class="odd">
+<td><code>enkf</code> / <code>eakf</code></td>
+<td>Approximate Kalman</td>
+<td><code>emeasure</code>, <code>vmeasure</code></td>
+<td>Near-linear Gaussian</td>
+</tr>
+<tr class="even">
+<td><code>traj_objfun</code></td>
+<td>Deterministic</td>
+<td><code>skeleton</code></td>
+<td>Small process noise</td>
+</tr>
+<tr class="odd">
+<td><code>probe_objfun</code></td>
+<td>Synthetic likelihood</td>
+<td><code>rmeasure</code></td>
+<td>Intractable likelihood</td>
+</tr>
+</tbody>
+</table>
+<hr>
+</section>
+<section id="exercises" class="level2" data-number="7">
+<h2 data-number="7" class="anchored" data-anchor-id="exercises"><span class="header-section-number">7</span> Exercises</h2>
+<ol type="1">
+<li><p><strong>Probe sensitivity</strong>: For the Gompertz model, try probe lists containing only <code>probe_mean</code>, versus only <code>probe_acf</code>, versus all probes combined. How does the synthetic log-likelihood surface differ over a grid of <span class="math inline">\(r\)</span> and <span class="math inline">\(K\)</span> values? Which probes are most informative for each parameter?</p></li>
+<li><p><strong>Probe matching vs MIF2</strong>: Run <code>mif2()</code> on the Gompertz model data and compare the estimates to probe matching. Which converges faster? Which is more accurate? Discuss the trade-offs.</p></li>
+<li><p><strong>Trajectory matching residuals</strong>: After running <code>traj_objfun()</code> on the Gompertz model and optimising, extract the skeleton trajectory and compute residuals <span class="math inline">\(y_t - h(x_t^\star)\)</span>. Plot the residuals against time and check for autocorrelation. What does autocorrelation imply about the model fit?</p></li>
+<li><p><strong>EnKF ensemble size</strong>: Run <code>enkf()</code> on the linear-Gaussian model with <code>Np = 10, 20, 50, 100, 200, 500</code>. Plot log-likelihood vs <span class="math inline">\(N_p\)</span>. At what ensemble size does the estimate stabilise? Compare the computational cost to <code>pfilter()</code> at the same accuracy.</p></li>
+<li><p><strong>EAKF vs EnKF</strong>: For the Gompertz model, compare <code>enkf()</code> and <code>eakf()</code> log-likelihoods as a function of <code>Np</code>. Which is more stable at small ensemble sizes? Explain theoretically why EAKF might be preferred.</p></li>
+<li><p><strong>Weighted particle filter efficiency</strong>: For the negative-binomial model, run <code>wpfilter()</code> over a grid of <code>trigger</code> values from 0.1 to 1.0. Plot log-likelihood variance (over 20 repetitions) vs mean ESS. Is there an optimal trigger value?</p></li>
+<li><p><strong>Custom probes</strong>: Implement a probe in R that computes the sample skewness of the observations:</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb89"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb89-1"><a href="#cb89-1" aria-hidden="true" tabindex="-1"></a>probe_skewness <span class="ot">&lt;-</span> <span class="cf">function</span>(var) {</span>
+<span id="cb89-2"><a href="#cb89-2" aria-hidden="true" tabindex="-1"></a>  <span class="cf">function</span>(y) {</span>
+<span id="cb89-3"><a href="#cb89-3" aria-hidden="true" tabindex="-1"></a>    x <span class="ot">&lt;-</span> y[var,]</span>
+<span id="cb89-4"><a href="#cb89-4" aria-hidden="true" tabindex="-1"></a>    n <span class="ot">&lt;-</span> <span class="fu">length</span>(x)</span>
+<span id="cb89-5"><a href="#cb89-5" aria-hidden="true" tabindex="-1"></a>    m <span class="ot">&lt;-</span> <span class="fu">mean</span>(x, <span class="at">na.rm=</span><span class="cn">TRUE</span>)</span>
+<span id="cb89-6"><a href="#cb89-6" aria-hidden="true" tabindex="-1"></a>    s <span class="ot">&lt;-</span> <span class="fu">sd</span>(x, <span class="at">na.rm=</span><span class="cn">TRUE</span>)</span>
+<span id="cb89-7"><a href="#cb89-7" aria-hidden="true" tabindex="-1"></a>    <span class="fu">sum</span>(((x <span class="sc">-</span> m) <span class="sc">/</span> s)<span class="sc">^</span><span class="dv">3</span>, <span class="at">na.rm=</span><span class="cn">TRUE</span>) <span class="sc">/</span> n</span>
+<span id="cb89-8"><a href="#cb89-8" aria-hidden="true" tabindex="-1"></a>  }</span>
+<span id="cb89-9"><a href="#cb89-9" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<p>Add it to the probe list and re-run <code>probe()</code> on the Gompertz data. Is the model consistent with the observed skewness?</p></li>
+</ol>
+<hr>
+</section>
+<section id="references" class="level2" data-number="8">
+<h2 data-number="8" class="anchored" data-anchor-id="references"><span class="header-section-number">8</span> References</h2>
+<ul>
+<li>Anderson, J. L. (2001). An ensemble adjustment Kalman filter for data assimilation. <em>Mon. Weather Rev.</em> <strong>129</strong>, 2884–2903.</li>
+<li>Burgers, G., van Leeuwen, P. J., &amp; Evensen, G. (1998). Analysis scheme in the ensemble Kalman filter. <em>Mon. Weather Rev.</em> <strong>126</strong>, 1719–1724.</li>
+<li>Evensen, G. (1994). Sequential data assimilation with a nonlinear quasi-geostrophic model using Monte Carlo methods to forecast error statistics. <em>J. Geophys. Res.</em> <strong>99</strong>, 10143–10162.</li>
+<li>Fearnhead, P. &amp; Clifford, P. (2003). On-line inference for hidden Markov models via particle filters. <em>J. R. Stat. Soc. B</em> <strong>65</strong>, 887–899.</li>
+<li>Ionides, E. L., Nguyen, D., Atchadé, Y., Stoev, S. &amp; King, A. A. (2015). Inference for dynamic and latent variable models via iterated, perturbed Bayes maps. <em>Proc. Natl. Acad. Sci. USA</em> <strong>112</strong>, 719–724.</li>
+<li>Krzanowski, W. J. (1988). <em>Principles of Multivariate Analysis</em>. Oxford University Press.</li>
+<li>Wood, S. N. (2010). Statistical inference for noisy nonlinear ecological dynamic systems. <em>Nature</em> <strong>466</strong>, 1102–1104.</li>
+</ul>
+<hr>
+</section>
+<section id="benchmarks" class="level2" data-number="9">
+<h2 data-number="9" class="anchored" data-anchor-id="benchmarks"><span class="header-section-number">9</span> Benchmarks</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb90"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb90-1"><a href="#cb90-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(microbenchmark)</span>
+<span id="cb90-2"><a href="#cb90-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb90-3"><a href="#cb90-3" aria-hidden="true" tabindex="-1"></a>mb <span class="ot">&lt;-</span> <span class="fu">microbenchmark</span>(</span>
+<span id="cb90-4"><a href="#cb90-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">probe =</span> <span class="fu">probe</span>(P_gomp, <span class="at">probes =</span> <span class="fu">list</span>(</span>
+<span id="cb90-5"><a href="#cb90-5" aria-hidden="true" tabindex="-1"></a>    <span class="fu">probe_mean</span>(<span class="st">"Y"</span>), <span class="fu">probe_sd</span>(<span class="st">"Y"</span>)), <span class="at">nsim =</span> <span class="dv">100</span>),</span>
+<span id="cb90-6"><a href="#cb90-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">trajectory =</span> <span class="fu">trajectory</span>(P_gomp),</span>
+<span id="cb90-7"><a href="#cb90-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">wpfilter =</span> <span class="fu">wpfilter</span>(P_wp, <span class="at">Np =</span> <span class="dv">500</span>, <span class="at">trigger =</span> <span class="fl">0.5</span>, <span class="at">target =</span> <span class="fl">0.5</span>),</span>
+<span id="cb90-8"><a href="#cb90-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">times =</span> <span class="dv">5</span></span>
+<span id="cb90-9"><a href="#cb90-9" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stderr">
+<pre><code>Warning in microbenchmark(probe = probe(P_gomp, probes = list(probe_mean("Y"),
+: less accurate nanosecond times to avoid potential integer overflows</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb92"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb92-1"><a href="#cb92-1" aria-hidden="true" tabindex="-1"></a><span class="fu">print</span>(mb)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Unit: microseconds
+       expr      min       lq      mean   median       uq      max neval cld
+      probe 3152.449 3161.387 3193.8590 3212.350 3219.361 3223.748     5 a  
+ trajectory  116.194  124.722  191.2322  174.455  262.154  278.636     5  b 
+   wpfilter 5046.567 6174.395 6071.9196 6238.232 6378.247 6522.157     5   c</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb94"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb94-1"><a href="#cb94-1" aria-hidden="true" tabindex="-1"></a>bench_df <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(</span>
+<span id="cb94-2"><a href="#cb94-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">operation =</span> <span class="fu">c</span>(<span class="st">"probe (nsim=100)"</span>, <span class="st">"trajectory"</span>, <span class="st">"wpfilter (Np=500)"</span>),</span>
+<span id="cb94-3"><a href="#cb94-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">median_ms =</span> <span class="fu">summary</span>(mb)<span class="sc">$</span>median,</span>
+<span id="cb94-4"><a href="#cb94-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">mean_ms =</span> <span class="fu">summary</span>(mb)<span class="sc">$</span>mean,</span>
+<span id="cb94-5"><a href="#cb94-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">min_ms =</span> <span class="fu">summary</span>(mb)<span class="sc">$</span>min,</span>
+<span id="cb94-6"><a href="#cb94-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">language =</span> <span class="fu">c</span>(<span class="st">"R"</span>, <span class="st">"R"</span>, <span class="st">"R"</span>)</span>
+<span id="cb94-7"><a href="#cb94-7" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="julia-vs-r-comparison" class="level2" data-number="10">
+<h2 data-number="10" class="anchored" data-anchor-id="julia-vs-r-comparison"><span class="header-section-number">10</span> Julia vs R Comparison</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb95"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb95-1"><a href="#cb95-1" aria-hidden="true" tabindex="-1"></a>julia_bench <span class="ot">&lt;-</span> <span class="fu">tryCatch</span>(</span>
+<span id="cb95-2"><a href="#cb95-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">read.csv</span>(<span class="st">"../results/06_benchmarks.csv"</span>),</span>
+<span id="cb95-3"><a href="#cb95-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">error =</span> <span class="cf">function</span>(e) <span class="cn">NULL</span></span>
+<span id="cb95-4"><a href="#cb95-4" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb95-5"><a href="#cb95-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb95-6"><a href="#cb95-6" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="sc">!</span><span class="fu">is.null</span>(julia_bench)) {</span>
+<span id="cb95-7"><a href="#cb95-7" aria-hidden="true" tabindex="-1"></a>  comparison <span class="ot">&lt;-</span> <span class="fu">rbind</span>(julia_bench, bench_df)</span>
+<span id="cb95-8"><a href="#cb95-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"### Timing Comparison</span><span class="sc">\n\n</span><span class="st">"</span>)</span>
+<span id="cb95-9"><a href="#cb95-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">print</span>(knitr<span class="sc">::</span><span class="fu">kable</span>(comparison, <span class="at">digits =</span> <span class="dv">2</span>))</span>
+<span id="cb95-10"><a href="#cb95-10" aria-hidden="true" tabindex="-1"></a>} <span class="cf">else</span> {</span>
+<span id="cb95-11"><a href="#cb95-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"Julia benchmark results not yet available.</span><span class="sc">\n</span><span class="st">"</span>)</span>
+<span id="cb95-12"><a href="#cb95-12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"Run the Julia vignette first to generate results/06_benchmarks.csv</span><span class="sc">\n</span><span class="st">"</span>)</span>
+<span id="cb95-13"><a href="#cb95-13" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>### Timing Comparison
+
+
+
+|operation         | median_ms| mean_ms|  min_ms|language |
+|:-----------------|---------:|-------:|-------:|:--------|
+|probe (nsim=100)  |      0.97|    1.03|    0.96|Julia    |
+|trajectory        |      0.00|    0.00|    0.00|Julia    |
+|wpfilter (Np=500) |     19.42|   19.71|   19.19|Julia    |
+|probe (nsim=100)  |   3212.35| 3193.86| 3152.45|R        |
+|trajectory        |    174.46|  191.23|  116.19|R        |
+|wpfilter (Np=500) |   6238.23| 6071.92| 5046.57|R        |</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb97"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb97-1"><a href="#cb97-1" aria-hidden="true" tabindex="-1"></a>julia_probe <span class="ot">&lt;-</span> <span class="fu">tryCatch</span>(</span>
+<span id="cb97-2"><a href="#cb97-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">read.csv</span>(<span class="st">"../results/06_probe_summary.csv"</span>),</span>
+<span id="cb97-3"><a href="#cb97-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">error =</span> <span class="cf">function</span>(e) <span class="cn">NULL</span></span>
+<span id="cb97-4"><a href="#cb97-4" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb97-5"><a href="#cb97-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb97-6"><a href="#cb97-6" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="sc">!</span><span class="fu">is.null</span>(julia_probe)) {</span>
+<span id="cb97-7"><a href="#cb97-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"</span><span class="sc">\n</span><span class="st">### Probe Summary Comparison</span><span class="sc">\n\n</span><span class="st">"</span>)</span>
+<span id="cb97-8"><a href="#cb97-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">print</span>(julia_probe)</span>
+<span id="cb97-9"><a href="#cb97-9" aria-hidden="true" tabindex="-1"></a>} <span class="cf">else</span> {</span>
+<span id="cb97-10"><a href="#cb97-10" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"Julia probe summary not yet available.</span><span class="sc">\n</span><span class="st">"</span>)</span>
+<span id="cb97-11"><a href="#cb97-11" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>
+### Probe Summary Comparison
+
+      metric language
+1      probe    Julia
+2 trajectory    Julia</code></pre>
+</div>
+</div>
+
+
+</section>
+
+</main> <!-- /main -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp('/' + window.location.host + '/');
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+        }
+      }
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          let top = null;
+          let height = null;
+          let parent = null;
+          if (lineIds.length > 0) {
+              //compute the position of the single el (top and bottom and make a div)
+              const el = window.document.getElementById(lineIds[0]);
+              top = el.offsetTop;
+              height = el.offsetHeight;
+              parent = el.parentElement.parentElement;
+            if (lineIds.length > 1) {
+              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
+              height = bottom - top;
+            }
+            if (top !== null && height !== null && parent !== null) {
+              // cook up a div (if necessary) and position it 
+              let div = window.document.getElementById("code-annotation-line-highlight");
+              if (div === null) {
+                div = window.document.createElement("div");
+                div.setAttribute("id", "code-annotation-line-highlight");
+                div.style.position = 'absolute';
+                parent.appendChild(div);
+              }
+              div.style.top = top - 2 + "px";
+              div.style.height = height + 4 + "px";
+              div.style.left = 0;
+              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+              if (gutterDiv === null) {
+                gutterDiv = window.document.createElement("div");
+                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+                gutterDiv.style.position = 'absolute';
+                const codeCell = window.document.getElementById(targetCell);
+                const gutter = codeCell.querySelector('.code-annotation-gutter');
+                gutter.appendChild(gutterDiv);
+              }
+              gutterDiv.style.top = top - 2 + "px";
+              gutterDiv.style.height = height + 4 + "px";
+            }
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+</div> <!-- /content -->
+
+
+
+
+</body></html>

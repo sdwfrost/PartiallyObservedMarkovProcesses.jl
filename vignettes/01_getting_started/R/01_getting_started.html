@@ -1,0 +1,1475 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
+
+<meta charset="utf-8">
+<meta name="generator" content="quarto-1.9.28">
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+
+<meta name="author" content="pomp package">
+<meta name="dcterms.date" content="2026-03-24">
+
+<title>Getting Started with POMP Models in R – PartiallyObservedMarkovProcesses.jl Vignettes</title>
+<style>
+/* Default styles provided by pandoc.
+** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
+*/
+code{white-space: pre-wrap;}
+span.smallcaps{font-variant: small-caps;}
+div.columns{display: flex; gap: min(4vw, 1.5em);}
+div.column{flex: auto; overflow-x: auto;}
+div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+ul.task-list{list-style: none;}
+ul.task-list li input[type="checkbox"] {
+  width: 0.8em;
+  margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
+  vertical-align: middle;
+}
+/* CSS for syntax highlighting */
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+  }
+pre.numberSource { margin-left: 3em;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+</style>
+
+
+<script src="../../site_libs/quarto-nav/quarto-nav.js"></script>
+<script src="../../site_libs/quarto-nav/headroom.min.js"></script>
+<script src="../../site_libs/clipboard/clipboard.min.js"></script>
+<script src="../../site_libs/quarto-search/autocomplete.umd.js"></script>
+<script src="../../site_libs/quarto-search/fuse.min.js"></script>
+<script src="../../site_libs/quarto-search/quarto-search.js"></script>
+<meta name="quarto:offset" content="../../">
+<script src="../../site_libs/quarto-html/quarto.js" type="module"></script>
+<script src="../../site_libs/quarto-html/tabsets/tabsets.js" type="module"></script>
+<script src="../../site_libs/quarto-html/popper.min.js"></script>
+<script src="../../site_libs/quarto-html/tippy.umd.min.js"></script>
+<script src="../../site_libs/quarto-html/anchor.min.js"></script>
+<link href="../../site_libs/quarto-html/tippy.css" rel="stylesheet">
+<link href="../../site_libs/quarto-html/quarto-syntax-highlighting-1d541e707deb911ee702dcbe28eecf08.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<script src="../../site_libs/bootstrap/bootstrap.min.js"></script>
+<link href="../../site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
+<link href="../../site_libs/bootstrap/bootstrap-09bcd2438ddda8166a810b4ec224e0a2.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<script id="quarto-search-options" type="application/json">{
+  "location": "navbar",
+  "copy-button": false,
+  "collapse-after": 3,
+  "panel-placement": "end",
+  "type": "overlay",
+  "limit": 50,
+  "keyboard-shortcut": [
+    "f",
+    "/",
+    "s"
+  ],
+  "show-item-context": false,
+  "language": {
+    "search-no-results-text": "No results",
+    "search-matching-documents-text": "matching documents",
+    "search-copy-link-title": "Copy link to search",
+    "search-hide-matches-text": "Hide additional matches",
+    "search-more-match-text": "more match in this document",
+    "search-more-matches-text": "more matches in this document",
+    "search-clear-button-title": "Clear",
+    "search-text-placeholder": "",
+    "search-detached-cancel-button-title": "Cancel",
+    "search-submit-button-title": "Submit",
+    "search-label": "Search"
+  }
+}</script>
+
+  <script src="https://cdnjs.cloudflare.com/polyfill/v3/polyfill.min.js?features=es6"></script>
+  <script defer="" src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-chtml-full.js" type="text/javascript"></script>
+
+<script type="text/javascript">
+const typesetMath = (el) => {
+  if (window.MathJax) {
+    // MathJax Typeset
+    window.MathJax.typeset([el]);
+  } else if (window.katex) {
+    // KaTeX Render
+    var mathElements = el.getElementsByClassName("math");
+    var macros = [];
+    for (var i = 0; i < mathElements.length; i++) {
+      var texText = mathElements[i].firstChild;
+      if (mathElements[i].tagName == "SPAN" && texText && texText.data) {
+        window.katex.render(texText.data, mathElements[i], {
+          displayMode: mathElements[i].classList.contains('display'),
+          throwOnError: false,
+          macros: macros,
+          fleqn: false
+        });
+      }
+    }
+  }
+}
+window.Quarto = {
+  typesetMath
+};
+</script>
+
+</head>
+
+<body class="nav-fixed quarto-light">
+
+<div id="quarto-search-results"></div>
+  <header id="quarto-header" class="headroom fixed-top">
+    <nav class="navbar navbar-expand-lg " data-bs-theme="dark">
+      <div class="navbar-container container-fluid">
+      <div class="navbar-brand-container mx-auto">
+    <a class="navbar-brand" href="../../index.html">
+    <span class="navbar-title">PartiallyObservedMarkovProcesses.jl Vignettes</span>
+    </a>
+  </div>
+            <div id="quarto-search" class="" title="Search"></div>
+          <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarCollapse" aria-controls="navbarCollapse" role="menu" aria-expanded="false" aria-label="Toggle navigation" onclick="if (window.quartoToggleHeadroom) { window.quartoToggleHeadroom(); }">
+  <span class="navbar-toggler-icon"></span>
+</button>
+          <div class="collapse navbar-collapse" id="navbarCollapse">
+            <ul class="navbar-nav navbar-nav-scroll me-auto">
+  <li class="nav-item">
+    <a class="nav-link" href="../../../index.html"> 
+<span class="menu-text">API Docs</span></a>
+  </li>  
+  <li class="nav-item dropdown ">
+    <a class="nav-link dropdown-toggle" href="#" id="nav-menu-julia" role="link" data-bs-toggle="dropdown" aria-expanded="false">
+ <span class="menu-text">Julia</span>
+    </a>
+    <ul class="dropdown-menu" aria-labelledby="nav-menu-julia">    
+        <li>
+    <a class="dropdown-item" href="../../01_getting_started/01_getting_started.html">
+ <span class="dropdown-text">1. Getting Started</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../02_simulation/02_simulation.html">
+ <span class="dropdown-text">2. Stochastic Simulation</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../03_particle_filter/03_particle_filter.html">
+ <span class="dropdown-text">3. Particle Filtering</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../04_mif2/04_mif2.html">
+ <span class="dropdown-text">4. Iterated Filtering (MIF2)</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../05_bayesian/05_bayesian.html">
+ <span class="dropdown-text">5. Bayesian Inference</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../06_advanced/06_advanced.html">
+ <span class="dropdown-text">6. Advanced Methods</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../07_ebola/07_ebola.html">
+ <span class="dropdown-text">7. Case Study: Ebola</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../08_measles/08_measles.html">
+ <span class="dropdown-text">8. Case Study: Measles</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../09_sir/09_sir.html">
+ <span class="dropdown-text">9. Case Study: SIR</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../10_rotavirus/10_rotavirus.html">
+ <span class="dropdown-text">10. Case Study: Rotavirus</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../11_pertussis/11_pertussis.html">
+ <span class="dropdown-text">11. Case Study: Pertussis</span></a>
+  </li>  
+    </ul>
+  </li>
+  <li class="nav-item dropdown ">
+    <a class="nav-link dropdown-toggle" href="#" id="nav-menu-r" role="link" data-bs-toggle="dropdown" aria-expanded="false">
+ <span class="menu-text">R</span>
+    </a>
+    <ul class="dropdown-menu" aria-labelledby="nav-menu-r">    
+        <li>
+    <a class="dropdown-item" href="../../01_getting_started/R/01_getting_started.html">
+ <span class="dropdown-text">1. Getting Started</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../02_simulation/R/02_simulation.html">
+ <span class="dropdown-text">2. Stochastic Simulation</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../03_particle_filter/R/03_particle_filter.html">
+ <span class="dropdown-text">3. Particle Filtering</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../04_mif2/R/04_mif2.html">
+ <span class="dropdown-text">4. Iterated Filtering (MIF2)</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../05_bayesian/R/05_bayesian.html">
+ <span class="dropdown-text">5. Bayesian Inference</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../06_advanced/R/06_advanced.html">
+ <span class="dropdown-text">6. Advanced Methods</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../07_ebola/R/07_ebola.html">
+ <span class="dropdown-text">7. Case Study: Ebola</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../08_measles/R/08_measles.html">
+ <span class="dropdown-text">8. Case Study: Measles</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../09_sir/R/09_sir.html">
+ <span class="dropdown-text">9. Case Study: SIR</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../10_rotavirus/R/10_rotavirus.html">
+ <span class="dropdown-text">10. Case Study: Rotavirus</span></a>
+  </li>  
+        <li>
+    <a class="dropdown-item" href="../../11_pertussis/R/11_pertussis.html">
+ <span class="dropdown-text">11. Case Study: Pertussis</span></a>
+  </li>  
+    </ul>
+  </li>
+</ul>
+          </div> <!-- /navcollapse -->
+            <div class="quarto-navbar-tools">
+</div>
+      </div> <!-- /container-fluid -->
+    </nav>
+</header>
+<!-- content -->
+<div id="quarto-content" class="quarto-container page-columns page-rows-contents page-layout-article page-navbar">
+<!-- sidebar -->
+<!-- margin-sidebar -->
+    <div id="quarto-margin-sidebar" class="sidebar margin-sidebar">
+        <nav id="TOC" role="doc-toc" class="toc-active">
+    <h2 id="toc-title">On this page</h2>
+   
+  <ul>
+  <li><a href="#what-is-a-pomp-model" id="toc-what-is-a-pomp-model" class="nav-link active" data-scroll-target="#what-is-a-pomp-model"><span class="header-section-number">1</span> What is a POMP Model?</a></li>
+  <li><a href="#the-gompertz-population-model" id="toc-the-gompertz-population-model" class="nav-link" data-scroll-target="#the-gompertz-population-model"><span class="header-section-number">2</span> The Gompertz Population Model</a>
+  <ul class="collapse">
+  <li><a href="#the-model-equations" id="toc-the-model-equations" class="nav-link" data-scroll-target="#the-model-equations"><span class="header-section-number">2.1</span> The Model Equations</a></li>
+  <li><a href="#the-data-parus-major-great-tit" id="toc-the-data-parus-major-great-tit" class="nav-link" data-scroll-target="#the-data-parus-major-great-tit"><span class="header-section-number">2.2</span> The Data: <em>Parus major</em> (Great Tit)</a></li>
+  </ul></li>
+  <li><a href="#setup" id="toc-setup" class="nav-link" data-scroll-target="#setup"><span class="header-section-number">3</span> Setup</a></li>
+  <li><a href="#the-parus-major-data" id="toc-the-parus-major-data" class="nav-link" data-scroll-target="#the-parus-major-data"><span class="header-section-number">4</span> The <em>Parus major</em> Data</a></li>
+  <li><a href="#building-a-pomp-object-from-scratch" id="toc-building-a-pomp-object-from-scratch" class="nav-link" data-scroll-target="#building-a-pomp-object-from-scratch"><span class="header-section-number">5</span> Building a POMP Object from Scratch</a>
+  <ul class="collapse">
+  <li><a href="#specifying-rinit-the-initial-state" id="toc-specifying-rinit-the-initial-state" class="nav-link" data-scroll-target="#specifying-rinit-the-initial-state"><span class="header-section-number">5.1</span> Specifying <code>rinit</code>: the Initial State</a></li>
+  <li><a href="#specifying-rprocess-the-state-transition" id="toc-specifying-rprocess-the-state-transition" class="nav-link" data-scroll-target="#specifying-rprocess-the-state-transition"><span class="header-section-number">5.2</span> Specifying <code>rprocess</code>: the State Transition</a></li>
+  <li><a href="#specifying-rmeasure-the-observation-simulator" id="toc-specifying-rmeasure-the-observation-simulator" class="nav-link" data-scroll-target="#specifying-rmeasure-the-observation-simulator"><span class="header-section-number">5.3</span> Specifying <code>rmeasure</code>: the Observation Simulator</a></li>
+  <li><a href="#specifying-dmeasure-the-measurement-log-likelihood" id="toc-specifying-dmeasure-the-measurement-log-likelihood" class="nav-link" data-scroll-target="#specifying-dmeasure-the-measurement-log-likelihood"><span class="header-section-number">5.4</span> Specifying <code>dmeasure</code>: the Measurement Log-Likelihood</a></li>
+  <li><a href="#assembling-the-pomp-object" id="toc-assembling-the-pomp-object" class="nav-link" data-scroll-target="#assembling-the-pomp-object"><span class="header-section-number">5.5</span> Assembling the <code>pomp</code> Object</a></li>
+  </ul></li>
+  <li><a href="#specifying-parameters" id="toc-specifying-parameters" class="nav-link" data-scroll-target="#specifying-parameters"><span class="header-section-number">6</span> Specifying Parameters</a></li>
+  <li><a href="#simulation" id="toc-simulation" class="nav-link" data-scroll-target="#simulation"><span class="header-section-number">7</span> Simulation</a>
+  <ul class="collapse">
+  <li><a href="#running-a-single-simulation" id="toc-running-a-single-simulation" class="nav-link" data-scroll-target="#running-a-single-simulation"><span class="header-section-number">7.1</span> Running a Single Simulation</a></li>
+  <li><a href="#running-multiple-simulations" id="toc-running-multiple-simulations" class="nav-link" data-scroll-target="#running-multiple-simulations"><span class="header-section-number">7.2</span> Running Multiple Simulations</a></li>
+  </ul></li>
+  <li><a href="#extracting-model-information" id="toc-extracting-model-information" class="nav-link" data-scroll-target="#extracting-model-information"><span class="header-section-number">8</span> Extracting Model Information</a>
+  <ul class="collapse">
+  <li><a href="#parameters" id="toc-parameters" class="nav-link" data-scroll-target="#parameters"><span class="header-section-number">8.1</span> Parameters</a></li>
+  <li><a href="#observations" id="toc-observations" class="nav-link" data-scroll-target="#observations"><span class="header-section-number">8.2</span> Observations</a></li>
+  <li><a href="#latent-states" id="toc-latent-states" class="nav-link" data-scroll-target="#latent-states"><span class="header-section-number">8.3</span> Latent States</a></li>
+  <li><a href="#time-information" id="toc-time-information" class="nav-link" data-scroll-target="#time-information"><span class="header-section-number">8.4</span> Time Information</a></li>
+  </ul></li>
+  <li><a href="#plotting-simulations-vs.-data" id="toc-plotting-simulations-vs.-data" class="nav-link" data-scroll-target="#plotting-simulations-vs.-data"><span class="header-section-number">9</span> Plotting Simulations vs.&nbsp;Data</a>
+  <ul class="collapse">
+  <li><a href="#a-cleaner-comparison-plot" id="toc-a-cleaner-comparison-plot" class="nav-link" data-scroll-target="#a-cleaner-comparison-plot"><span class="header-section-number">9.1</span> A Cleaner Comparison Plot</a></li>
+  </ul></li>
+  <li><a href="#working-with-pomp-objects-programmatically" id="toc-working-with-pomp-objects-programmatically" class="nav-link" data-scroll-target="#working-with-pomp-objects-programmatically"><span class="header-section-number">10</span> Working with pomp Objects Programmatically</a>
+  <ul class="collapse">
+  <li><a href="#inspecting-the-structure" id="toc-inspecting-the-structure" class="nav-link" data-scroll-target="#inspecting-the-structure"><span class="header-section-number">10.1</span> Inspecting the Structure</a></li>
+  <li><a href="#modifying-a-pomp-object" id="toc-modifying-a-pomp-object" class="nav-link" data-scroll-target="#modifying-a-pomp-object"><span class="header-section-number">10.2</span> Modifying a pomp Object</a></li>
+  <li><a href="#the-as.data.frame-extractor" id="toc-the-as.data.frame-extractor" class="nav-link" data-scroll-target="#the-as.data.frame-extractor"><span class="header-section-number">10.3</span> The <code>as.data.frame</code> Extractor</a></li>
+  </ul></li>
+  <li><a href="#summary-table-key-functions" id="toc-summary-table-key-functions" class="nav-link" data-scroll-target="#summary-table-key-functions"><span class="header-section-number">11</span> Summary Table: Key Functions</a></li>
+  <li><a href="#exercises" id="toc-exercises" class="nav-link" data-scroll-target="#exercises"><span class="header-section-number">12</span> Exercises</a></li>
+  <li><a href="#benchmarks" id="toc-benchmarks" class="nav-link" data-scroll-target="#benchmarks"><span class="header-section-number">13</span> Benchmarks</a></li>
+  <li><a href="#julia-vs-r-comparison" id="toc-julia-vs-r-comparison" class="nav-link" data-scroll-target="#julia-vs-r-comparison"><span class="header-section-number">14</span> Julia vs R Comparison</a></li>
+  </ul>
+<div class="quarto-alternate-formats"><h2>Other Formats</h2><ul><li><a href="01_getting_started.md"><i class="bi bi-file-code"></i>Github (GFM)</a></li><li><a href="01_getting_started.pdf"><i class="bi bi-file-pdf"></i>PDF</a></li></ul></div></nav>
+    </div>
+<!-- main -->
+<main class="content" id="quarto-document-content">
+
+<header id="title-block-header" class="quarto-title-block default">
+<div class="quarto-title">
+<h1 class="title">Getting Started with POMP Models in R</h1>
+</div>
+
+
+
+<div class="quarto-title-meta">
+
+    <div>
+    <div class="quarto-title-meta-heading">Author</div>
+    <div class="quarto-title-meta-contents">
+             <p>pomp package </p>
+          </div>
+  </div>
+    
+    <div>
+    <div class="quarto-title-meta-heading">Published</div>
+    <div class="quarto-title-meta-contents">
+      <p class="date">March 24, 2026</p>
+    </div>
+  </div>
+  
+    
+  </div>
+  
+
+
+</header>
+
+
+<section id="what-is-a-pomp-model" class="level2" data-number="1">
+<h2 data-number="1" class="anchored" data-anchor-id="what-is-a-pomp-model"><span class="header-section-number">1</span> What is a POMP Model?</h2>
+<p>A <strong>Partially Observed Markov Process</strong> (POMP) — also called a state-space model or hidden Markov model — is a statistical framework for modeling systems where the underlying dynamics are hidden and only imperfectly measured.</p>
+<p>A POMP model has two layers:</p>
+<ol type="1">
+<li><p><strong>The process model</strong> describes the latent (hidden) state <span class="math inline">\(X_t\)</span> evolving through time according to a Markov process: <span class="math display">\[X_t \mid X_{t-1} \sim f_{X}(x_t \mid x_{t-1}; \theta)\]</span></p></li>
+<li><p><strong>The measurement model</strong> describes how observations <span class="math inline">\(Y_t\)</span> are generated from the latent state at each time point: <span class="math display">\[Y_t \mid X_t \sim f_{Y}(y_t \mid x_t; \theta)\]</span></p></li>
+</ol>
+<p>The key challenge: we observe <span class="math inline">\(Y_t\)</span> but not <span class="math inline">\(X_t\)</span>, and we want to learn about both the hidden states and the parameters <span class="math inline">\(\theta\)</span>.</p>
+<p><strong><code>pomp</code></strong> (King et al.) provides a unified R interface for specifying and working with POMP models: simulating trajectories, particle filtering, and performing statistical inference via a range of algorithms.</p>
+<hr>
+</section>
+<section id="the-gompertz-population-model" class="level2" data-number="2">
+<h2 data-number="2" class="anchored" data-anchor-id="the-gompertz-population-model"><span class="header-section-number">2</span> The Gompertz Population Model</h2>
+<p>We introduce POMP concepts using a classic example: the <strong>Gompertz model</strong> for population dynamics. This model describes how a wildlife population fluctuates around a carrying capacity.</p>
+<section id="the-model-equations" class="level3" data-number="2.1">
+<h3 data-number="2.1" class="anchored" data-anchor-id="the-model-equations"><span class="header-section-number">2.1</span> The Model Equations</h3>
+<p><strong>State process</strong> (year-to-year population dynamics): <span class="math display">\[X_t = X_{t-1}^S \cdot K^{1-S} \cdot \varepsilon_t\]</span></p>
+<p>where:</p>
+<ul>
+<li><span class="math inline">\(X_t\)</span> is the true population size at year <span class="math inline">\(t\)</span></li>
+<li><span class="math inline">\(K\)</span> is the carrying capacity (equilibrium population)</li>
+<li><span class="math inline">\(S = e^{-r}\)</span> is the strength of density dependence (<span class="math inline">\(r &gt; 0\)</span> is the growth rate)</li>
+<li><span class="math inline">\(\varepsilon_t \sim \mathrm{LogNormal}(0, \sigma_p)\)</span> is multiplicative process noise</li>
+</ul>
+<p>When <span class="math inline">\(X_{t-1} &lt; K\)</span>, the population tends to grow; when <span class="math inline">\(X_{t-1} &gt; K\)</span>, it tends to shrink. The noise <span class="math inline">\(\varepsilon_t\)</span> captures environmental stochasticity.</p>
+<p><strong>Measurement model</strong> (observation of the true population): <span class="math display">\[\mathrm{pop}_t \sim \mathrm{LogNormal}(\log X_t, \sigma_m)\]</span></p>
+<p>where <span class="math inline">\(\mathrm{pop}_t\)</span> is the observed census count and <span class="math inline">\(\sigma_m\)</span> is measurement error.</p>
+<p><strong>Parameters:</strong></p>
+<table class="caption-top table">
+<thead>
+<tr class="header">
+<th>Parameter</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><span class="math inline">\(r\)</span></td>
+<td>intrinsic growth rate</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(K\)</span></td>
+<td>carrying capacity</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(\sigma_p\)</span></td>
+<td>process noise standard deviation</td>
+</tr>
+<tr class="even">
+<td><span class="math inline">\(\sigma_m\)</span></td>
+<td>measurement noise standard deviation</td>
+</tr>
+<tr class="odd">
+<td><span class="math inline">\(X_0\)</span></td>
+<td>initial population size</td>
+</tr>
+</tbody>
+</table>
+</section>
+<section id="the-data-parus-major-great-tit" class="level3" data-number="2.2">
+<h3 data-number="2.2" class="anchored" data-anchor-id="the-data-parus-major-great-tit"><span class="header-section-number">2.2</span> The Data: <em>Parus major</em> (Great Tit)</h3>
+<p>The dataset contains annual census counts of great tits (<em>Parus major</em>) in Wytham Wood, Oxfordshire, UK, from 1960 to 1986 (27 observations).</p>
+<hr>
+</section>
+</section>
+<section id="setup" class="level2" data-number="3">
+<h2 data-number="3" class="anchored" data-anchor-id="setup"><span class="header-section-number">3</span> Setup</h2>
+<p>Load the <strong>pomp</strong> package and the <strong>tidyverse</strong> for data manipulation and plotting:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(pomp)</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(tidyverse)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+<hr>
+</section>
+<section id="the-parus-major-data" class="level2" data-number="4">
+<h2 data-number="4" class="anchored" data-anchor-id="the-parus-major-data"><span class="header-section-number">4</span> The <em>Parus major</em> Data</h2>
+<p>The <code>parus</code> dataset is included with the <strong>pomp</strong> package. It is a data frame with columns <code>year</code> (integer) and <code>pop</code> (integer census count).</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="co"># The parus dataset is built into pomp</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="fu">data</span>(<span class="st">"parus"</span>, <span class="at">package =</span> <span class="st">"pomp"</span>)</span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="fu">head</span>(parus)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>  year pop
+1 1960 148
+2 1961 258
+3 1962 185
+4 1963 170
+5 1964 267
+6 1965 239</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Quick look at the data</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="fu">ggplot</span>(parus, <span class="fu">aes</span>(<span class="at">x =</span> year, <span class="at">y =</span> pop)) <span class="sc">+</span></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_point</span>(<span class="at">size =</span> <span class="dv">2</span>) <span class="sc">+</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(<span class="at">alpha =</span> <span class="fl">0.4</span>) <span class="sc">+</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_y_sqrt</span>() <span class="sc">+</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="fu">expression</span>(<span class="fu">paste</span>(<span class="fu">italic</span>(<span class="st">"Parus major"</span>), <span class="st">" census, Wytham Wood"</span>)),</span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="st">"Year"</span>,</span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a>    <span class="at">y =</span> <span class="st">"Population (sqrt scale)"</span></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb4-11"><a href="#cb4-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div>
+<figure class="figure">
+<p><img src="01_getting_started_files/figure-html/unnamed-chunk-3-1.png" class="img-fluid figure-img" width="672"></p>
+</figure>
+</div>
+</div>
+</div>
+<hr>
+</section>
+<section id="building-a-pomp-object-from-scratch" class="level2" data-number="5">
+<h2 data-number="5" class="anchored" data-anchor-id="building-a-pomp-object-from-scratch"><span class="header-section-number">5</span> Building a POMP Object from Scratch</h2>
+<p>We now build a <code>pomp</code> object encoding the Gompertz model applied to the <em>Parus major</em> data. In <strong>pomp</strong>, model components are specified either as R functions or as <strong>C snippets</strong> (<code>Csnippet()</code>). C snippets are faster because they are compiled to native code; we use them here for all components.</p>
+<section id="specifying-rinit-the-initial-state" class="level3" data-number="5.1">
+<h3 data-number="5.1" class="anchored" data-anchor-id="specifying-rinit-the-initial-state"><span class="header-section-number">5.1</span> Specifying <code>rinit</code>: the Initial State</h3>
+<p><code>rinit</code> draws the latent state at time <span class="math inline">\(t_0\)</span>, one step before the first observation. The C snippet receives all parameters as double-precision C variables. State variables are assigned by name:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb5"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a>rinit_gompertz <span class="ot">&lt;-</span> <span class="fu">Csnippet</span>(<span class="st">"</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="st">  // Set the initial population to X_0</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="st">  X = X_0;</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="specifying-rprocess-the-state-transition" class="level3" data-number="5.2">
+<h3 data-number="5.2" class="anchored" data-anchor-id="specifying-rprocess-the-state-transition"><span class="header-section-number">5.2</span> Specifying <code>rprocess</code>: the State Transition</h3>
+<p><code>rprocess</code> advances the state from one time step to the next. We use the <code>discrete_time()</code> plugin, which calls the step function once per unit time interval. Inside the snippet, <code>rlnorm(mu, sigma)</code> draws from <span class="math inline">\(\mathrm{LogNormal}(\mu, \sigma)\)</span>:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a>rprocess_gompertz <span class="ot">&lt;-</span> <span class="fu">discrete_time</span>(</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">Csnippet</span>(<span class="st">"</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="st">    double S = exp(-r);</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="st">    // Gompertz step: X_new = X^S * K^(1-S) * eps, eps ~ LogNormal(0, sigma_p)</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a><span class="st">    X = pow(X, S) * pow(K, 1.0 - S) * rlnorm(0.0, sigma_p);</span></span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a><span class="st">  "</span>),</span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">delta.t =</span> <span class="dv">1</span></span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="specifying-rmeasure-the-observation-simulator" class="level3" data-number="5.3">
+<h3 data-number="5.3" class="anchored" data-anchor-id="specifying-rmeasure-the-observation-simulator"><span class="header-section-number">5.3</span> Specifying <code>rmeasure</code>: the Observation Simulator</h3>
+<p><code>rmeasure</code> generates a simulated observation from the current latent state. The observable variable <code>pop</code> (matching the column name in the data frame) is assigned inside the snippet:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a>rmeasure_gompertz <span class="ot">&lt;-</span> <span class="fu">Csnippet</span>(<span class="st">"</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="st">  // Observed pop ~ LogNormal(log(X), sigma_m)</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="st">  pop = rlnorm(log(X), sigma_m);</span></span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="specifying-dmeasure-the-measurement-log-likelihood" class="level3" data-number="5.4">
+<h3 data-number="5.4" class="anchored" data-anchor-id="specifying-dmeasure-the-measurement-log-likelihood"><span class="header-section-number">5.4</span> Specifying <code>dmeasure</code>: the Measurement Log-Likelihood</h3>
+<p><code>dmeasure</code> evaluates the log-probability of the observation given the latent state. The variable <code>lik</code> must be assigned; setting <code>give_log = 1</code> requests the log-probability (required by most inference algorithms):</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb8"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a>dmeasure_gompertz <span class="ot">&lt;-</span> <span class="fu">Csnippet</span>(<span class="st">"</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="st">  // log p(pop | X, sigma_m)</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="st">  lik = dlnorm(pop, log(X), sigma_m, give_log);</span></span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a><span class="st">"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="assembling-the-pomp-object" class="level3" data-number="5.5">
+<h3 data-number="5.5" class="anchored" data-anchor-id="assembling-the-pomp-object"><span class="header-section-number">5.5</span> Assembling the <code>pomp</code> Object</h3>
+<p>All components are combined using the <code>pomp()</code> constructor. The <code>statenames</code>, <code>paramnames</code>, and <code>obsnames</code> arguments tell the C compiler which variables correspond to states, parameters, and observables, respectively:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb9"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a>P <span class="ot">&lt;-</span> <span class="fu">pomp</span>(</span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">data      =</span> parus,       <span class="co"># data frame with columns year and pop</span></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">times     =</span> <span class="st">"year"</span>,      <span class="co"># name of the time column</span></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">t0        =</span> <span class="dv">1959</span>,        <span class="co"># zero-time: one year before first observation</span></span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-6"><a href="#cb9-6" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Model components</span></span>
+<span id="cb9-7"><a href="#cb9-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">rinit     =</span> rinit_gompertz,</span>
+<span id="cb9-8"><a href="#cb9-8" aria-hidden="true" tabindex="-1"></a>  <span class="at">rprocess  =</span> rprocess_gompertz,</span>
+<span id="cb9-9"><a href="#cb9-9" aria-hidden="true" tabindex="-1"></a>  <span class="at">rmeasure  =</span> rmeasure_gompertz,</span>
+<span id="cb9-10"><a href="#cb9-10" aria-hidden="true" tabindex="-1"></a>  <span class="at">dmeasure  =</span> dmeasure_gompertz,</span>
+<span id="cb9-11"><a href="#cb9-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-12"><a href="#cb9-12" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Variable name declarations (required for C snippets)</span></span>
+<span id="cb9-13"><a href="#cb9-13" aria-hidden="true" tabindex="-1"></a>  <span class="at">statenames  =</span> <span class="fu">c</span>(<span class="st">"X"</span>),</span>
+<span id="cb9-14"><a href="#cb9-14" aria-hidden="true" tabindex="-1"></a>  <span class="at">paramnames  =</span> <span class="fu">c</span>(<span class="st">"r"</span>, <span class="st">"K"</span>, <span class="st">"sigma_p"</span>, <span class="st">"sigma_m"</span>, <span class="st">"X_0"</span>),</span>
+<span id="cb9-15"><a href="#cb9-15" aria-hidden="true" tabindex="-1"></a>  <span class="at">obsnames    =</span> <span class="fu">c</span>(<span class="st">"pop"</span>),</span>
+<span id="cb9-16"><a href="#cb9-16" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-17"><a href="#cb9-17" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Store parameter values in the object</span></span>
+<span id="cb9-18"><a href="#cb9-18" aria-hidden="true" tabindex="-1"></a>  <span class="at">params =</span> <span class="fu">c</span>(<span class="at">r =</span> <span class="fl">4.5</span>, <span class="at">K =</span> <span class="fl">210.0</span>, <span class="at">sigma_p =</span> <span class="fl">0.7</span>, <span class="at">sigma_m =</span> <span class="fl">0.1</span>, <span class="at">X_0 =</span> <span class="fl">150.0</span>)</span>
+<span id="cb9-19"><a href="#cb9-19" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb9-20"><a href="#cb9-20" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-21"><a href="#cb9-21" aria-hidden="true" tabindex="-1"></a>P</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>&lt;object of class 'pomp'&gt;</code></pre>
+</div>
+</div>
+<hr>
+</section>
+</section>
+<section id="specifying-parameters" class="level2" data-number="6">
+<h2 data-number="6" class="anchored" data-anchor-id="specifying-parameters"><span class="header-section-number">6</span> Specifying Parameters</h2>
+<p>Parameters are stored as a named numeric vector. The names must match the <code>paramnames</code> declared when building the object:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb11"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="co"># The parameters currently stored in the pomp object</span></span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(P)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>      r       K sigma_p sigma_m     X_0 
+    4.5   210.0     0.7     0.1   150.0 </code></pre>
+</div>
+</div>
+<p>You can update parameters by assignment:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb13"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Modify K without rebuilding the whole object</span></span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(P, <span class="st">"K"</span>) <span class="ot">&lt;-</span> <span class="fl">200.0</span></span>
+<span id="cb13-3"><a href="#cb13-3" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(P)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>      r       K sigma_p sigma_m     X_0 
+    4.5   200.0     0.7     0.1   150.0 </code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb15"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Reset to our working values</span></span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(P) <span class="ot">&lt;-</span> <span class="fu">c</span>(<span class="at">r =</span> <span class="fl">4.5</span>, <span class="at">K =</span> <span class="fl">210.0</span>, <span class="at">sigma_p =</span> <span class="fl">0.7</span>, <span class="at">sigma_m =</span> <span class="fl">0.1</span>, <span class="at">X_0 =</span> <span class="fl">150.0</span>)</span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(P)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>      r       K sigma_p sigma_m     X_0 
+    4.5   210.0     0.7     0.1   150.0 </code></pre>
+</div>
+</div>
+<hr>
+</section>
+<section id="simulation" class="level2" data-number="7">
+<h2 data-number="7" class="anchored" data-anchor-id="simulation"><span class="header-section-number">7</span> Simulation</h2>
+<p>The <code>simulate()</code> function runs the full model forward: it calls <code>rinit</code> to draw the initial state, <code>rprocess</code> to advance through time, and <code>rmeasure</code> to generate observations.</p>
+<section id="running-a-single-simulation" class="level3" data-number="7.1">
+<h3 data-number="7.1" class="anchored" data-anchor-id="running-a-single-simulation"><span class="header-section-number">7.1</span> Running a Single Simulation</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb17"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">42</span>)</span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a><span class="co"># By default, simulate returns a single 'pomp' object (format = "pomps")</span></span>
+<span id="cb17-4"><a href="#cb17-4" aria-hidden="true" tabindex="-1"></a>Q_single <span class="ot">&lt;-</span> <span class="fu">simulate</span>(P)</span>
+<span id="cb17-5"><a href="#cb17-5" aria-hidden="true" tabindex="-1"></a>Q_single</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>&lt;object of class 'pomp'&gt;</code></pre>
+</div>
+</div>
+</section>
+<section id="running-multiple-simulations" class="level3" data-number="7.2">
+<h3 data-number="7.2" class="anchored" data-anchor-id="running-multiple-simulations"><span class="header-section-number">7.2</span> Running Multiple Simulations</h3>
+<p><code>nsim = 9</code> produces nine independent replicates. Using <code>format = "data.frame"</code> returns a tidy data frame suitable for <strong>ggplot2</strong>, with a <code>.id</code> column identifying each replicate:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb19"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">42</span>)</span>
+<span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb19-3"><a href="#cb19-3" aria-hidden="true" tabindex="-1"></a>sims_df <span class="ot">&lt;-</span> <span class="fu">simulate</span>(P, <span class="at">nsim =</span> <span class="dv">9</span>, <span class="at">format =</span> <span class="st">"data.frame"</span>, <span class="at">include.data =</span> <span class="cn">FALSE</span>)</span>
+<span id="cb19-4"><a href="#cb19-4" aria-hidden="true" tabindex="-1"></a><span class="fu">head</span>(sims_df)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>  year .id        X      pop
+1 1960   1 546.2302 618.8896
+2 1960   2 140.9043 122.7337
+3 1960   3 269.7672 331.1448
+4 1960   4 325.8293 360.7051
+5 1960   5 277.6489 276.9081
+6 1960   6 194.2377 208.3967</code></pre>
+</div>
+</div>
+<p>The <code>.id</code> column is an ordered factor labelling each replicate:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb21"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="fu">levels</span>(sims_df<span class="sc">$</span>.id)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>[1] "1" "2" "3" "4" "5" "6" "7" "8" "9"</code></pre>
+</div>
+</div>
+<hr>
+</section>
+</section>
+<section id="extracting-model-information" class="level2" data-number="8">
+<h2 data-number="8" class="anchored" data-anchor-id="extracting-model-information"><span class="header-section-number">8</span> Extracting Model Information</h2>
+<section id="parameters" class="level3" data-number="8.1">
+<h3 data-number="8.1" class="anchored" data-anchor-id="parameters"><span class="header-section-number">8.1</span> Parameters</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb23"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Parameters from a single simulated pomp object</span></span>
+<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a>Q_list <span class="ot">&lt;-</span> <span class="fu">simulate</span>(P, <span class="at">nsim =</span> <span class="dv">3</span>, <span class="at">format =</span> <span class="st">"pomps"</span>)</span>
+<span id="cb23-3"><a href="#cb23-3" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(Q_list[[<span class="dv">1</span>]])</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>      r       K sigma_p sigma_m     X_0 
+    4.5   210.0     0.7     0.1   150.0 </code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb25"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Parameters from all replicates at once (returns a matrix)</span></span>
+<span id="cb25-2"><a href="#cb25-2" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(Q_list)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>         .id
+name       [,1]  [,2]  [,3]
+  r         4.5   4.5   4.5
+  K       210.0 210.0 210.0
+  sigma_p   0.7   0.7   0.7
+  sigma_m   0.1   0.1   0.1
+  X_0     150.0 150.0 150.0</code></pre>
+</div>
+</div>
+</section>
+<section id="observations" class="level3" data-number="8.2">
+<h3 data-number="8.2" class="anchored" data-anchor-id="observations"><span class="header-section-number">8.2</span> Observations</h3>
+<p><code>obs()</code> extracts the observation array (rows = variables, columns = times). With <code>format = "data.frame"</code> it returns a tidy data frame:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb27"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Observation array from the original data object</span></span>
+<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a><span class="fu">obs</span>(P)[, <span class="dv">1</span><span class="sc">:</span><span class="dv">6</span>]  <span class="co"># first 6 time points</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>[1] 148 258 185 170 267 239</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb29"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb29-1"><a href="#cb29-1" aria-hidden="true" tabindex="-1"></a><span class="co"># As a data frame</span></span>
+<span id="cb29-2"><a href="#cb29-2" aria-hidden="true" tabindex="-1"></a><span class="fu">obs</span>(P, <span class="at">format =</span> <span class="st">"data.frame"</span>) <span class="sc">|&gt;</span> <span class="fu">head</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>  year pop
+1 1960 148
+2 1961 258
+3 1962 185
+4 1963 170
+5 1964 267
+6 1965 239</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb31"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb31-1"><a href="#cb31-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Simulated observations from one replicate</span></span>
+<span id="cb31-2"><a href="#cb31-2" aria-hidden="true" tabindex="-1"></a><span class="fu">obs</span>(Q_list[[<span class="dv">1</span>]])[, <span class="dv">1</span><span class="sc">:</span><span class="dv">6</span>]</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>[1] 250.8376 291.7035 164.4753 406.5136 253.0378 335.1980</code></pre>
+</div>
+</div>
+</section>
+<section id="latent-states" class="level3" data-number="8.3">
+<h3 data-number="8.3" class="anchored" data-anchor-id="latent-states"><span class="header-section-number">8.3</span> Latent States</h3>
+<p><code>states()</code> works the same way for the hidden state trajectory:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb33"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb33-1"><a href="#cb33-1" aria-hidden="true" tabindex="-1"></a><span class="co"># State array (rows = state variables, columns = times)</span></span>
+<span id="cb33-2"><a href="#cb33-2" aria-hidden="true" tabindex="-1"></a><span class="fu">states</span>(Q_list[[<span class="dv">1</span>]])[, <span class="dv">1</span><span class="sc">:</span><span class="dv">6</span>]</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>[1] 252.6849 311.9614 200.5495 336.9331 229.8072 398.7965</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb35"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb35-1"><a href="#cb35-1" aria-hidden="true" tabindex="-1"></a><span class="co"># As a tidy data frame</span></span>
+<span id="cb35-2"><a href="#cb35-2" aria-hidden="true" tabindex="-1"></a><span class="fu">states</span>(Q_list[[<span class="dv">1</span>]], <span class="at">format =</span> <span class="st">"data.frame"</span>) <span class="sc">|&gt;</span> <span class="fu">head</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>  year        X
+1 1960 252.6849
+2 1961 311.9614
+3 1962 200.5495
+4 1963 336.9331
+5 1964 229.8072
+6 1965 398.7965</code></pre>
+</div>
+</div>
+</section>
+<section id="time-information" class="level3" data-number="8.4">
+<h3 data-number="8.4" class="anchored" data-anchor-id="time-information"><span class="header-section-number">8.4</span> Time Information</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb37"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Observation times</span></span>
+<span id="cb37-2"><a href="#cb37-2" aria-hidden="true" tabindex="-1"></a><span class="fu">time</span>(P)[<span class="dv">1</span><span class="sc">:</span><span class="dv">10</span>]</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code> [1] 1960 1961 1962 1963 1964 1965 1966 1967 1968 1969</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb39"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb39-1"><a href="#cb39-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Zero-time (t0)</span></span>
+<span id="cb39-2"><a href="#cb39-2" aria-hidden="true" tabindex="-1"></a><span class="fu">timezero</span>(P)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>[1] 1959</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb41"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb41-1"><a href="#cb41-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Number of observations</span></span>
+<span id="cb41-2"><a href="#cb41-2" aria-hidden="true" tabindex="-1"></a><span class="fu">length</span>(<span class="fu">time</span>(P))</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>[1] 27</code></pre>
+</div>
+</div>
+<hr>
+</section>
+</section>
+<section id="plotting-simulations-vs.-data" class="level2" data-number="9">
+<h2 data-number="9" class="anchored" data-anchor-id="plotting-simulations-vs.-data"><span class="header-section-number">9</span> Plotting Simulations vs.&nbsp;Data</h2>
+<p>We combine the simulated trajectories with the original data and plot them together to check whether the model is consistent with the observations.</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb43"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb43-1"><a href="#cb43-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Simulate including the original data in the output</span></span>
+<span id="cb43-2"><a href="#cb43-2" aria-hidden="true" tabindex="-1"></a><span class="fu">set.seed</span>(<span class="dv">42</span>)</span>
+<span id="cb43-3"><a href="#cb43-3" aria-hidden="true" tabindex="-1"></a>sims_with_data <span class="ot">&lt;-</span> <span class="fu">simulate</span>(</span>
+<span id="cb43-4"><a href="#cb43-4" aria-hidden="true" tabindex="-1"></a>  P, <span class="at">nsim =</span> <span class="dv">9</span>,</span>
+<span id="cb43-5"><a href="#cb43-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">format =</span> <span class="st">"data.frame"</span>,</span>
+<span id="cb43-6"><a href="#cb43-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">include.data =</span> <span class="cn">TRUE</span>  <span class="co"># adds a '.id = "data"' row group</span></span>
+<span id="cb43-7"><a href="#cb43-7" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb43-8"><a href="#cb43-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb43-9"><a href="#cb43-9" aria-hidden="true" tabindex="-1"></a><span class="co"># Separate data from simulations for layered plotting</span></span>
+<span id="cb43-10"><a href="#cb43-10" aria-hidden="true" tabindex="-1"></a>data_rows <span class="ot">&lt;-</span> <span class="fu">filter</span>(sims_with_data, .id <span class="sc">==</span> <span class="st">"data"</span>)</span>
+<span id="cb43-11"><a href="#cb43-11" aria-hidden="true" tabindex="-1"></a>sim_rows  <span class="ot">&lt;-</span> <span class="fu">filter</span>(sims_with_data, .id <span class="sc">!=</span> <span class="st">"data"</span>)</span>
+<span id="cb43-12"><a href="#cb43-12" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb43-13"><a href="#cb43-13" aria-hidden="true" tabindex="-1"></a><span class="fu">ggplot</span>() <span class="sc">+</span></span>
+<span id="cb43-14"><a href="#cb43-14" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Simulated latent states X (solid coloured lines)</span></span>
+<span id="cb43-15"><a href="#cb43-15" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(</span>
+<span id="cb43-16"><a href="#cb43-16" aria-hidden="true" tabindex="-1"></a>    <span class="at">data =</span> sim_rows,</span>
+<span id="cb43-17"><a href="#cb43-17" aria-hidden="true" tabindex="-1"></a>    <span class="fu">aes</span>(<span class="at">x =</span> year, <span class="at">y =</span> X, <span class="at">group =</span> .id, <span class="at">color =</span> .id),</span>
+<span id="cb43-18"><a href="#cb43-18" aria-hidden="true" tabindex="-1"></a>    <span class="at">alpha =</span> <span class="fl">0.6</span>, <span class="at">linewidth =</span> <span class="fl">0.7</span></span>
+<span id="cb43-19"><a href="#cb43-19" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb43-20"><a href="#cb43-20" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Simulated observations pop (dashed coloured lines)</span></span>
+<span id="cb43-21"><a href="#cb43-21" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_line</span>(</span>
+<span id="cb43-22"><a href="#cb43-22" aria-hidden="true" tabindex="-1"></a>    <span class="at">data =</span> sim_rows,</span>
+<span id="cb43-23"><a href="#cb43-23" aria-hidden="true" tabindex="-1"></a>    <span class="fu">aes</span>(<span class="at">x =</span> year, <span class="at">y =</span> pop, <span class="at">group =</span> .id, <span class="at">color =</span> .id),</span>
+<span id="cb43-24"><a href="#cb43-24" aria-hidden="true" tabindex="-1"></a>    <span class="at">linetype =</span> <span class="st">"dashed"</span>, <span class="at">alpha =</span> <span class="fl">0.4</span>, <span class="at">linewidth =</span> <span class="fl">0.5</span></span>
+<span id="cb43-25"><a href="#cb43-25" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb43-26"><a href="#cb43-26" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Observed data (black filled circles)</span></span>
+<span id="cb43-27"><a href="#cb43-27" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_point</span>(</span>
+<span id="cb43-28"><a href="#cb43-28" aria-hidden="true" tabindex="-1"></a>    <span class="at">data =</span> data_rows,</span>
+<span id="cb43-29"><a href="#cb43-29" aria-hidden="true" tabindex="-1"></a>    <span class="fu">aes</span>(<span class="at">x =</span> year, <span class="at">y =</span> pop),</span>
+<span id="cb43-30"><a href="#cb43-30" aria-hidden="true" tabindex="-1"></a>    <span class="at">size =</span> <span class="fl">2.5</span>, <span class="at">color =</span> <span class="st">"black"</span></span>
+<span id="cb43-31"><a href="#cb43-31" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb43-32"><a href="#cb43-32" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_y_sqrt</span>() <span class="sc">+</span></span>
+<span id="cb43-33"><a href="#cb43-33" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_color_viridis_d</span>(<span class="at">option =</span> <span class="st">"C"</span>, <span class="at">end =</span> <span class="fl">0.85</span>) <span class="sc">+</span></span>
+<span id="cb43-34"><a href="#cb43-34" aria-hidden="true" tabindex="-1"></a>  <span class="fu">guides</span>(<span class="at">color =</span> <span class="st">"none"</span>) <span class="sc">+</span></span>
+<span id="cb43-35"><a href="#cb43-35" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb43-36"><a href="#cb43-36" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="st">"Gompertz model: simulations vs. data"</span>,</span>
+<span id="cb43-37"><a href="#cb43-37" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="st">"Year"</span>,</span>
+<span id="cb43-38"><a href="#cb43-38" aria-hidden="true" tabindex="-1"></a>    <span class="at">y =</span> <span class="fu">expression</span>(<span class="fu">paste</span>(<span class="st">"Population ("</span>, <span class="fu">sqrt</span>(N), <span class="st">" scale)"</span>))</span>
+<span id="cb43-39"><a href="#cb43-39" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb43-40"><a href="#cb43-40" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div id="fig-gompertz-sims" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-gompertz-sims-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="01_getting_started_files/figure-html/fig-gompertz-sims-1.png" class="img-fluid figure-img" width="672">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-gompertz-sims-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;1: Nine simulated trajectories from the Gompertz model (coloured lines) overlaid on the observed Parus major census data (black points). Both states (X, solid) and observations (pop, dashed) are shown on a square-root scale.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<section id="a-cleaner-comparison-plot" class="level3" data-number="9.1">
+<h3 data-number="9.1" class="anchored" data-anchor-id="a-cleaner-comparison-plot"><span class="header-section-number">9.1</span> A Cleaner Comparison Plot</h3>
+<p>We can also overlay the simulated observations directly on the data points using a semi-transparent envelope:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb44"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb44-1"><a href="#cb44-1" aria-hidden="true" tabindex="-1"></a><span class="fu">ggplot</span>() <span class="sc">+</span></span>
+<span id="cb44-2"><a href="#cb44-2" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Simulated observed values</span></span>
+<span id="cb44-3"><a href="#cb44-3" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_point</span>(</span>
+<span id="cb44-4"><a href="#cb44-4" aria-hidden="true" tabindex="-1"></a>    <span class="at">data =</span> sim_rows,</span>
+<span id="cb44-5"><a href="#cb44-5" aria-hidden="true" tabindex="-1"></a>    <span class="fu">aes</span>(<span class="at">x =</span> year, <span class="at">y =</span> pop),</span>
+<span id="cb44-6"><a href="#cb44-6" aria-hidden="true" tabindex="-1"></a>    <span class="at">color =</span> <span class="st">"steelblue"</span>, <span class="at">alpha =</span> <span class="fl">0.4</span>, <span class="at">size =</span> <span class="fl">1.5</span></span>
+<span id="cb44-7"><a href="#cb44-7" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb44-8"><a href="#cb44-8" aria-hidden="true" tabindex="-1"></a>  <span class="co"># Actual data</span></span>
+<span id="cb44-9"><a href="#cb44-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">geom_point</span>(</span>
+<span id="cb44-10"><a href="#cb44-10" aria-hidden="true" tabindex="-1"></a>    <span class="at">data =</span> data_rows,</span>
+<span id="cb44-11"><a href="#cb44-11" aria-hidden="true" tabindex="-1"></a>    <span class="fu">aes</span>(<span class="at">x =</span> year, <span class="at">y =</span> pop),</span>
+<span id="cb44-12"><a href="#cb44-12" aria-hidden="true" tabindex="-1"></a>    <span class="at">color =</span> <span class="st">"black"</span>, <span class="at">size =</span> <span class="dv">3</span>, <span class="at">shape =</span> <span class="dv">21</span>, <span class="at">fill =</span> <span class="st">"white"</span>, <span class="at">stroke =</span> <span class="fl">1.2</span></span>
+<span id="cb44-13"><a href="#cb44-13" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb44-14"><a href="#cb44-14" aria-hidden="true" tabindex="-1"></a>  <span class="fu">scale_y_sqrt</span>() <span class="sc">+</span></span>
+<span id="cb44-15"><a href="#cb44-15" aria-hidden="true" tabindex="-1"></a>  <span class="fu">labs</span>(</span>
+<span id="cb44-16"><a href="#cb44-16" aria-hidden="true" tabindex="-1"></a>    <span class="at">title =</span> <span class="st">"Observed vs. simulated census counts"</span>,</span>
+<span id="cb44-17"><a href="#cb44-17" aria-hidden="true" tabindex="-1"></a>    <span class="at">x =</span> <span class="st">"Year"</span>,</span>
+<span id="cb44-18"><a href="#cb44-18" aria-hidden="true" tabindex="-1"></a>    <span class="at">y =</span> <span class="fu">expression</span>(<span class="fu">paste</span>(<span class="st">"Population ("</span>, <span class="fu">sqrt</span>(N), <span class="st">" scale)"</span>))</span>
+<span id="cb44-19"><a href="#cb44-19" aria-hidden="true" tabindex="-1"></a>  ) <span class="sc">+</span></span>
+<span id="cb44-20"><a href="#cb44-20" aria-hidden="true" tabindex="-1"></a>  <span class="fu">theme_bw</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output-display">
+<div id="fig-gompertz-envelope" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-gompertz-envelope-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="01_getting_started_files/figure-html/fig-gompertz-envelope-1.png" class="img-fluid figure-img" width="672">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-gompertz-envelope-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;2: Simulated census observations from nine replicates (light blue points) compared to the actual Parus major data (black points).
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<hr>
+</section>
+</section>
+<section id="working-with-pomp-objects-programmatically" class="level2" data-number="10">
+<h2 data-number="10" class="anchored" data-anchor-id="working-with-pomp-objects-programmatically"><span class="header-section-number">10</span> Working with pomp Objects Programmatically</h2>
+<section id="inspecting-the-structure" class="level3" data-number="10.1">
+<h3 data-number="10.1" class="anchored" data-anchor-id="inspecting-the-structure"><span class="header-section-number">10.1</span> Inspecting the Structure</h3>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb45"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb45-1"><a href="#cb45-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Print a summary of the pomp object</span></span>
+<span id="cb45-2"><a href="#cb45-2" aria-hidden="true" tabindex="-1"></a><span class="fu">show</span>(P)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>&lt;object of class 'pomp'&gt;</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb47"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb47-1"><a href="#cb47-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Check which components are defined</span></span>
+<span id="cb47-2"><a href="#cb47-2" aria-hidden="true" tabindex="-1"></a><span class="fu">spy</span>(P)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="modifying-a-pomp-object" class="level3" data-number="10.2">
+<h3 data-number="10.2" class="anchored" data-anchor-id="modifying-a-pomp-object"><span class="header-section-number">10.2</span> Modifying a pomp Object</h3>
+<p><code>pomp()</code> applied to an existing object updates only the components you specify, leaving the rest intact:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb48"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb48-1"><a href="#cb48-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Change sigma_p to a smaller value (less process noise)</span></span>
+<span id="cb48-2"><a href="#cb48-2" aria-hidden="true" tabindex="-1"></a>P_quiet <span class="ot">&lt;-</span> <span class="fu">pomp</span>(P, <span class="at">params =</span> <span class="fu">replace</span>(<span class="fu">coef</span>(P), <span class="st">"sigma_p"</span>, <span class="fl">0.2</span>))</span>
+<span id="cb48-3"><a href="#cb48-3" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(P_quiet, <span class="st">"sigma_p"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>sigma_p 
+    0.2 </code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb50"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb50-1"><a href="#cb50-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Replace the rmeasure with a different noise level</span></span>
+<span id="cb50-2"><a href="#cb50-2" aria-hidden="true" tabindex="-1"></a>P_noisy <span class="ot">&lt;-</span> <span class="fu">pomp</span>(P, <span class="at">params =</span> <span class="fu">replace</span>(<span class="fu">coef</span>(P), <span class="st">"sigma_m"</span>, <span class="fl">0.5</span>))</span>
+<span id="cb50-3"><a href="#cb50-3" aria-hidden="true" tabindex="-1"></a><span class="fu">coef</span>(P_noisy, <span class="st">"sigma_m"</span>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>sigma_m 
+    0.5 </code></pre>
+</div>
+</div>
+</section>
+<section id="the-as.data.frame-extractor" class="level3" data-number="10.3">
+<h3 data-number="10.3" class="anchored" data-anchor-id="the-as.data.frame-extractor"><span class="header-section-number">10.3</span> The <code>as.data.frame</code> Extractor</h3>
+<p>For complete access to all stored arrays as a tidy data frame:</p>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb52"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb52-1"><a href="#cb52-1" aria-hidden="true" tabindex="-1"></a><span class="co"># Extract everything (times, states if present, observations)</span></span>
+<span id="cb52-2"><a href="#cb52-2" aria-hidden="true" tabindex="-1"></a><span class="fu">as.data.frame</span>(Q_list[[<span class="dv">1</span>]]) <span class="sc">|&gt;</span> <span class="fu">head</span>()</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>  year      pop        X
+1 1960 250.8376 252.6849
+2 1961 291.7035 311.9614
+3 1962 164.4753 200.5495
+4 1963 406.5136 336.9331
+5 1964 253.0378 229.8072
+6 1965 335.1980 398.7965</code></pre>
+</div>
+</div>
+<hr>
+</section>
+</section>
+<section id="summary-table-key-functions" class="level2" data-number="11">
+<h2 data-number="11" class="anchored" data-anchor-id="summary-table-key-functions"><span class="header-section-number">11</span> Summary Table: Key Functions</h2>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Function</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><code>pomp(data, times, t0, rinit, rprocess, rmeasure, dmeasure, ...)</code></td>
+<td>Construct a pomp object</td>
+</tr>
+<tr class="even">
+<td><code>simulate(P, nsim, format)</code></td>
+<td>Simulate the model</td>
+</tr>
+<tr class="odd">
+<td><code>coef(P)</code></td>
+<td>Extract stored parameters</td>
+</tr>
+<tr class="even">
+<td><code>coef(P) &lt;- v</code></td>
+<td>Set stored parameters</td>
+</tr>
+<tr class="odd">
+<td><code>obs(P, format)</code></td>
+<td>Extract observation array</td>
+</tr>
+<tr class="even">
+<td><code>states(P, format)</code></td>
+<td>Extract latent state array</td>
+</tr>
+<tr class="odd">
+<td><code>time(P)</code></td>
+<td>Extract observation times</td>
+</tr>
+<tr class="even">
+<td><code>timezero(P)</code></td>
+<td>Extract t₀</td>
+</tr>
+<tr class="odd">
+<td><code>as.data.frame(P)</code></td>
+<td>Convert to data frame</td>
+</tr>
+<tr class="even">
+<td><code>show(P)</code></td>
+<td>Print a summary</td>
+</tr>
+<tr class="odd">
+<td><code>spy(P)</code></td>
+<td>Inspect which components are defined</td>
+</tr>
+<tr class="even">
+<td><code>Csnippet(code)</code></td>
+<td>Wrap C code as a model component</td>
+</tr>
+<tr class="odd">
+<td><code>discrete_time(fn, delta.t)</code></td>
+<td>Plugin for discrete-time process</td>
+</tr>
+<tr class="even">
+<td><code>euler(fn, delta.t)</code></td>
+<td>Plugin for continuous-time (Euler) process</td>
+</tr>
+<tr class="odd">
+<td><code>logLik(pf)</code></td>
+<td>Extract log-likelihood from a filter object</td>
+</tr>
+</tbody>
+</table>
+<hr>
+</section>
+<section id="exercises" class="level2" data-number="12">
+<h2 data-number="12" class="anchored" data-anchor-id="exercises"><span class="header-section-number">12</span> Exercises</h2>
+<ol type="1">
+<li><p><strong>Explore the equilibrium</strong>: In the Gompertz model, the deterministic equilibrium is <span class="math inline">\(X^* = K\)</span>. Set <code>sigma_p = 0</code> (no process noise) by modifying <code>coef(P)["sigma_p"] &lt;- 0</code> and simulate from several starting values. Verify that all trajectories converge to <span class="math inline">\(K\)</span>.</p></li>
+<li><p><strong>Effect of the growth rate</strong>: Simulate with <span class="math inline">\(r = 0.5\)</span>, <span class="math inline">\(r = 2.0\)</span>, and <span class="math inline">\(r = 8.0\)</span> (holding other parameters fixed). How does the strength of density regulation affect the trajectory shape? Use the <code>params</code> argument to <code>simulate()</code> to pass a named vector.</p></li>
+<li><p><strong>Large measurement noise</strong>: Set <code>sigma_m = 1.0</code> and simulate 9 replicates using <code>format = "data.frame"</code>. Plot both <code>X</code> (latent state) and <code>pop</code> (observations). At what value of <code>sigma_m</code> do the observations become essentially uninformative about <span class="math inline">\(X_t\)</span>?</p></li>
+<li><p><strong>Build from a different dataset</strong>: Create a synthetic data frame:</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb54"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb54-1"><a href="#cb54-1" aria-hidden="true" tabindex="-1"></a>df <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(</span>
+<span id="cb54-2"><a href="#cb54-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">year =</span> <span class="dv">2000</span><span class="sc">:</span><span class="dv">2020</span>,</span>
+<span id="cb54-3"><a href="#cb54-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">pop  =</span> <span class="fu">as.integer</span>(<span class="fu">rlnorm</span>(<span class="dv">21</span>, <span class="fu">log</span>(<span class="dv">100</span>), <span class="fl">0.3</span>))</span>
+<span id="cb54-4"><a href="#cb54-4" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<p>Use <code>pomp(df, ...)</code> with the same Gompertz components to build a new model. Do simulations from the fitted object look like your synthetic data?</p></li>
+<li><p><strong>Accessing the <code>format = "arrays"</code> output</strong>: Call <code>simulate(P, nsim = 5, format = "arrays")</code>. This returns a named list with elements <code>$states</code> and <code>$obs</code>. Describe the dimensions of each. How would you convert the <code>$obs</code> array to a tidy data frame using base R?</p></li>
+<li><p><strong>Comparing log-likelihoods</strong>: The <code>dmeasure</code> component computes the log probability of each observation. Use <code>pfilter(P, Np = 1000)</code> (the particle filter) to estimate the total log-likelihood of the data under the model. Then change <code>K</code> to 100 and repeat. Which parameter value gives a higher log-likelihood?</p></li>
+</ol>
+<hr>
+</section>
+<section id="benchmarks" class="level2" data-number="13">
+<h2 data-number="13" class="anchored" data-anchor-id="benchmarks"><span class="header-section-number">13</span> Benchmarks</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb55"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb55-1"><a href="#cb55-1" aria-hidden="true" tabindex="-1"></a><span class="fu">library</span>(microbenchmark)</span>
+<span id="cb55-2"><a href="#cb55-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb55-3"><a href="#cb55-3" aria-hidden="true" tabindex="-1"></a>theta <span class="ot">&lt;-</span> <span class="fu">coef</span>(P)</span>
+<span id="cb55-4"><a href="#cb55-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb55-5"><a href="#cb55-5" aria-hidden="true" tabindex="-1"></a>mb <span class="ot">&lt;-</span> <span class="fu">microbenchmark</span>(</span>
+<span id="cb55-6"><a href="#cb55-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">simulate =</span> <span class="fu">simulate</span>(P, <span class="at">nsim =</span> <span class="dv">1</span>, <span class="at">params =</span> theta),</span>
+<span id="cb55-7"><a href="#cb55-7" aria-hidden="true" tabindex="-1"></a>  <span class="at">times =</span> <span class="dv">10</span></span>
+<span id="cb55-8"><a href="#cb55-8" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stderr">
+<pre><code>Warning in microbenchmark(simulate = simulate(P, nsim = 1, params = theta), :
+less accurate nanosecond times to avoid potential integer overflows</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb57"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb57-1"><a href="#cb57-1" aria-hidden="true" tabindex="-1"></a><span class="fu">print</span>(mb)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>Unit: milliseconds
+     expr      min       lq     mean   median       uq      max neval
+ simulate 1.767469 1.828723 1.928779 1.914618 2.001907 2.118716    10</code></pre>
+</div>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb59"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb59-1"><a href="#cb59-1" aria-hidden="true" tabindex="-1"></a>bench_df <span class="ot">&lt;-</span> <span class="fu">data.frame</span>(</span>
+<span id="cb59-2"><a href="#cb59-2" aria-hidden="true" tabindex="-1"></a>  <span class="at">operation =</span> <span class="st">"simulate"</span>,</span>
+<span id="cb59-3"><a href="#cb59-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">median_ms =</span> <span class="fu">summary</span>(mb)<span class="sc">$</span>median,</span>
+<span id="cb59-4"><a href="#cb59-4" aria-hidden="true" tabindex="-1"></a>  <span class="at">mean_ms =</span> <span class="fu">summary</span>(mb)<span class="sc">$</span>mean,</span>
+<span id="cb59-5"><a href="#cb59-5" aria-hidden="true" tabindex="-1"></a>  <span class="at">min_ms =</span> <span class="fu">summary</span>(mb)<span class="sc">$</span>min,</span>
+<span id="cb59-6"><a href="#cb59-6" aria-hidden="true" tabindex="-1"></a>  <span class="at">language =</span> <span class="st">"R"</span></span>
+<span id="cb59-7"><a href="#cb59-7" aria-hidden="true" tabindex="-1"></a>)</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+</div>
+</section>
+<section id="julia-vs-r-comparison" class="level2" data-number="14">
+<h2 data-number="14" class="anchored" data-anchor-id="julia-vs-r-comparison"><span class="header-section-number">14</span> Julia vs R Comparison</h2>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb60"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb60-1"><a href="#cb60-1" aria-hidden="true" tabindex="-1"></a>julia_bench <span class="ot">&lt;-</span> <span class="fu">tryCatch</span>(</span>
+<span id="cb60-2"><a href="#cb60-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">read.csv</span>(<span class="st">"../results/01_benchmarks.csv"</span>),</span>
+<span id="cb60-3"><a href="#cb60-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">error =</span> <span class="cf">function</span>(e) <span class="cn">NULL</span></span>
+<span id="cb60-4"><a href="#cb60-4" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb60-5"><a href="#cb60-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb60-6"><a href="#cb60-6" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="sc">!</span><span class="fu">is.null</span>(julia_bench)) {</span>
+<span id="cb60-7"><a href="#cb60-7" aria-hidden="true" tabindex="-1"></a>  comparison <span class="ot">&lt;-</span> <span class="fu">rbind</span>(julia_bench, bench_df)</span>
+<span id="cb60-8"><a href="#cb60-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"### Timing Comparison</span><span class="sc">\n\n</span><span class="st">"</span>)</span>
+<span id="cb60-9"><a href="#cb60-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">print</span>(knitr<span class="sc">::</span><span class="fu">kable</span>(comparison, <span class="at">digits =</span> <span class="dv">2</span>))</span>
+<span id="cb60-10"><a href="#cb60-10" aria-hidden="true" tabindex="-1"></a>} <span class="cf">else</span> {</span>
+<span id="cb60-11"><a href="#cb60-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"Julia benchmark results not yet available.</span><span class="sc">\n</span><span class="st">"</span>)</span>
+<span id="cb60-12"><a href="#cb60-12" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"Run the Julia vignette first to generate results/01_benchmarks.csv</span><span class="sc">\n</span><span class="st">"</span>)</span>
+<span id="cb60-13"><a href="#cb60-13" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>### Timing Comparison
+
+
+
+|operation | median_ms| mean_ms| min_ms|language |
+|:---------|---------:|-------:|------:|:--------|
+|simulate  |      0.01|    0.02|   0.01|Julia    |
+|simulate  |      1.91|    1.93|   1.77|R        |</code></pre>
+</div>
+</div>
+<div class="cell">
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb62"><pre class="sourceCode r code-with-copy"><code class="sourceCode r"><span id="cb62-1"><a href="#cb62-1" aria-hidden="true" tabindex="-1"></a>julia_sim <span class="ot">&lt;-</span> <span class="fu">tryCatch</span>(</span>
+<span id="cb62-2"><a href="#cb62-2" aria-hidden="true" tabindex="-1"></a>  <span class="fu">read.csv</span>(<span class="st">"../results/01_simulate_summary.csv"</span>),</span>
+<span id="cb62-3"><a href="#cb62-3" aria-hidden="true" tabindex="-1"></a>  <span class="at">error =</span> <span class="cf">function</span>(e) <span class="cn">NULL</span></span>
+<span id="cb62-4"><a href="#cb62-4" aria-hidden="true" tabindex="-1"></a>)</span>
+<span id="cb62-5"><a href="#cb62-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb62-6"><a href="#cb62-6" aria-hidden="true" tabindex="-1"></a><span class="cf">if</span> (<span class="sc">!</span><span class="fu">is.null</span>(julia_sim)) {</span>
+<span id="cb62-7"><a href="#cb62-7" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"</span><span class="sc">\n</span><span class="st">### Simulation Summary Comparison</span><span class="sc">\n\n</span><span class="st">"</span>)</span>
+<span id="cb62-8"><a href="#cb62-8" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"Julia simulation means (first 5 years):</span><span class="sc">\n</span><span class="st">"</span>)</span>
+<span id="cb62-9"><a href="#cb62-9" aria-hidden="true" tabindex="-1"></a>  <span class="fu">print</span>(<span class="fu">head</span>(julia_sim, <span class="dv">5</span>))</span>
+<span id="cb62-10"><a href="#cb62-10" aria-hidden="true" tabindex="-1"></a>} <span class="cf">else</span> {</span>
+<span id="cb62-11"><a href="#cb62-11" aria-hidden="true" tabindex="-1"></a>  <span class="fu">cat</span>(<span class="st">"Julia simulation summary not yet available.</span><span class="sc">\n</span><span class="st">"</span>)</span>
+<span id="cb62-12"><a href="#cb62-12" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<div class="cell-output cell-output-stdout">
+<pre><code>
+### Simulation Summary Comparison
+
+Julia simulation means (first 5 years):
+  year   X_mean    X_std pop_mean   pop_std
+1 1960 150.0000   0.0000 149.7550  17.94091
+2 1961 377.3078 295.3514 398.2182 321.72138
+3 1962 259.1412 183.9386 261.4426 187.25034
+4 1963 213.8987 154.0655 221.6307 155.88376
+5 1964 291.6471 208.8449 292.2981 210.20200</code></pre>
+</div>
+</div>
+
+
+</section>
+
+</main> <!-- /main -->
+<script id="quarto-html-after-body" type="application/javascript">
+  window.document.addEventListener("DOMContentLoaded", function (event) {
+    const icon = "";
+    const anchorJS = new window.AnchorJS();
+    anchorJS.options = {
+      placement: 'right',
+      icon: icon
+    };
+    anchorJS.add('.anchored');
+    const isCodeAnnotation = (el) => {
+      for (const clz of el.classList) {
+        if (clz.startsWith('code-annotation-')) {                     
+          return true;
+        }
+      }
+      return false;
+    }
+    const onCopySuccess = function(e) {
+      // button target
+      const button = e.trigger;
+      // don't keep focus
+      button.blur();
+      // flash "checked"
+      button.classList.add('code-copy-button-checked');
+      var currentTitle = button.getAttribute("title");
+      button.setAttribute("title", "Copied!");
+      let tooltip;
+      if (window.bootstrap) {
+        button.setAttribute("data-bs-toggle", "tooltip");
+        button.setAttribute("data-bs-placement", "left");
+        button.setAttribute("data-bs-title", "Copied!");
+        tooltip = new bootstrap.Tooltip(button, 
+          { trigger: "manual", 
+            customClass: "code-copy-button-tooltip",
+            offset: [0, -8]});
+        tooltip.show();    
+      }
+      setTimeout(function() {
+        if (tooltip) {
+          tooltip.hide();
+          button.removeAttribute("data-bs-title");
+          button.removeAttribute("data-bs-toggle");
+          button.removeAttribute("data-bs-placement");
+        }
+        button.setAttribute("title", currentTitle);
+        button.classList.remove('code-copy-button-checked');
+      }, 1000);
+      // clear code selection
+      e.clearSelection();
+    }
+    const getTextToCopy = function(trigger) {
+      const outerScaffold = trigger.parentElement.cloneNode(true);
+      const codeEl = outerScaffold.querySelector('code');
+      for (const childEl of codeEl.children) {
+        if (isCodeAnnotation(childEl)) {
+          childEl.remove();
+        }
+      }
+      return codeEl.innerText;
+    }
+    const clipboard = new window.ClipboardJS('.code-copy-button:not([data-in-quarto-modal])', {
+      text: getTextToCopy
+    });
+    clipboard.on('success', onCopySuccess);
+    if (window.document.getElementById('quarto-embedded-source-code-modal')) {
+      const clipboardModal = new window.ClipboardJS('.code-copy-button[data-in-quarto-modal]', {
+        text: getTextToCopy,
+        container: window.document.getElementById('quarto-embedded-source-code-modal')
+      });
+      clipboardModal.on('success', onCopySuccess);
+    }
+      var localhostRegex = new RegExp(/^(?:http|https):\/\/localhost\:?[0-9]*\//);
+      var mailtoRegex = new RegExp(/^mailto:/);
+        var filterRegex = new RegExp('/' + window.location.host + '/');
+      var isInternal = (href) => {
+          return filterRegex.test(href) || localhostRegex.test(href) || mailtoRegex.test(href);
+      }
+      // Inspect non-navigation links and adorn them if external
+     var links = window.document.querySelectorAll('a[href]:not(.nav-link):not(.navbar-brand):not(.toc-action):not(.sidebar-link):not(.sidebar-item-toggle):not(.pagination-link):not(.no-external):not([aria-hidden]):not(.dropdown-item):not(.quarto-navigation-tool):not(.about-link)');
+      for (var i=0; i<links.length; i++) {
+        const link = links[i];
+        if (!isInternal(link.href)) {
+          // undo the damage that might have been done by quarto-nav.js in the case of
+          // links that we want to consider external
+          if (link.dataset.originalHref !== undefined) {
+            link.href = link.dataset.originalHref;
+          }
+        }
+      }
+    function tippyHover(el, contentFn, onTriggerFn, onUntriggerFn) {
+      const config = {
+        allowHTML: true,
+        maxWidth: 500,
+        delay: 100,
+        arrow: false,
+        appendTo: function(el) {
+            return el.parentElement;
+        },
+        interactive: true,
+        interactiveBorder: 10,
+        theme: 'quarto',
+        placement: 'bottom-start',
+      };
+      if (contentFn) {
+        config.content = contentFn;
+      }
+      if (onTriggerFn) {
+        config.onTrigger = onTriggerFn;
+      }
+      if (onUntriggerFn) {
+        config.onUntrigger = onUntriggerFn;
+      }
+      window.tippy(el, config); 
+    }
+    const noterefs = window.document.querySelectorAll('a[role="doc-noteref"]');
+    for (var i=0; i<noterefs.length; i++) {
+      const ref = noterefs[i];
+      tippyHover(ref, function() {
+        // use id or data attribute instead here
+        let href = ref.getAttribute('data-footnote-href') || ref.getAttribute('href');
+        try { href = new URL(href).hash; } catch {}
+        const id = href.replace(/^#\/?/, "");
+        const note = window.document.getElementById(id);
+        if (note) {
+          return note.innerHTML;
+        } else {
+          return "";
+        }
+      });
+    }
+    const xrefs = window.document.querySelectorAll('a.quarto-xref');
+    const processXRef = (id, note) => {
+      // Strip column container classes
+      const stripColumnClz = (el) => {
+        el.classList.remove("page-full", "page-columns");
+        if (el.children) {
+          for (const child of el.children) {
+            stripColumnClz(child);
+          }
+        }
+      }
+      stripColumnClz(note)
+      if (id === null || id.startsWith('sec-')) {
+        // Special case sections, only their first couple elements
+        const container = document.createElement("div");
+        if (note.children && note.children.length > 2) {
+          container.appendChild(note.children[0].cloneNode(true));
+          for (let i = 1; i < note.children.length; i++) {
+            const child = note.children[i];
+            if (child.tagName === "P" && child.innerText === "") {
+              continue;
+            } else {
+              container.appendChild(child.cloneNode(true));
+              break;
+            }
+          }
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(container);
+          }
+          return container.innerHTML
+        } else {
+          if (window.Quarto?.typesetMath) {
+            window.Quarto.typesetMath(note);
+          }
+          return note.innerHTML;
+        }
+      } else {
+        // Remove any anchor links if they are present
+        const anchorLink = note.querySelector('a.anchorjs-link');
+        if (anchorLink) {
+          anchorLink.remove();
+        }
+        if (window.Quarto?.typesetMath) {
+          window.Quarto.typesetMath(note);
+        }
+        if (note.classList.contains("callout")) {
+          return note.outerHTML;
+        } else {
+          return note.innerHTML;
+        }
+      }
+    }
+    for (var i=0; i<xrefs.length; i++) {
+      const xref = xrefs[i];
+      tippyHover(xref, undefined, function(instance) {
+        instance.disable();
+        let url = xref.getAttribute('href');
+        let hash = undefined; 
+        if (url.startsWith('#')) {
+          hash = url;
+        } else {
+          try { hash = new URL(url).hash; } catch {}
+        }
+        if (hash) {
+          const id = hash.replace(/^#\/?/, "");
+          const note = window.document.getElementById(id);
+          if (note !== null) {
+            try {
+              const html = processXRef(id, note.cloneNode(true));
+              instance.setContent(html);
+            } finally {
+              instance.enable();
+              instance.show();
+            }
+          } else {
+            // See if we can fetch this
+            fetch(url.split('#')[0])
+            .then(res => res.text())
+            .then(html => {
+              const parser = new DOMParser();
+              const htmlDoc = parser.parseFromString(html, "text/html");
+              const note = htmlDoc.getElementById(id);
+              if (note !== null) {
+                const html = processXRef(id, note);
+                instance.setContent(html);
+              } 
+            }).finally(() => {
+              instance.enable();
+              instance.show();
+            });
+          }
+        } else {
+          // See if we can fetch a full url (with no hash to target)
+          // This is a special case and we should probably do some content thinning / targeting
+          fetch(url)
+          .then(res => res.text())
+          .then(html => {
+            const parser = new DOMParser();
+            const htmlDoc = parser.parseFromString(html, "text/html");
+            const note = htmlDoc.querySelector('main.content');
+            if (note !== null) {
+              // This should only happen for chapter cross references
+              // (since there is no id in the URL)
+              // remove the first header
+              if (note.children.length > 0 && note.children[0].tagName === "HEADER") {
+                note.children[0].remove();
+              }
+              const html = processXRef(null, note);
+              instance.setContent(html);
+            } 
+          }).finally(() => {
+            instance.enable();
+            instance.show();
+          });
+        }
+      }, function(instance) {
+      });
+    }
+        let selectedAnnoteEl;
+        const selectorForAnnotation = ( cell, annotation) => {
+          let cellAttr = 'data-code-cell="' + cell + '"';
+          let lineAttr = 'data-code-annotation="' +  annotation + '"';
+          const selector = 'span[' + cellAttr + '][' + lineAttr + ']';
+          return selector;
+        }
+        const selectCodeLines = (annoteEl) => {
+          const doc = window.document;
+          const targetCell = annoteEl.getAttribute("data-target-cell");
+          const targetAnnotation = annoteEl.getAttribute("data-target-annotation");
+          const annoteSpan = window.document.querySelector(selectorForAnnotation(targetCell, targetAnnotation));
+          const lines = annoteSpan.getAttribute("data-code-lines").split(",");
+          const lineIds = lines.map((line) => {
+            return targetCell + "-" + line;
+          })
+          let top = null;
+          let height = null;
+          let parent = null;
+          if (lineIds.length > 0) {
+              //compute the position of the single el (top and bottom and make a div)
+              const el = window.document.getElementById(lineIds[0]);
+              top = el.offsetTop;
+              height = el.offsetHeight;
+              parent = el.parentElement.parentElement;
+            if (lineIds.length > 1) {
+              const lastEl = window.document.getElementById(lineIds[lineIds.length - 1]);
+              const bottom = lastEl.offsetTop + lastEl.offsetHeight;
+              height = bottom - top;
+            }
+            if (top !== null && height !== null && parent !== null) {
+              // cook up a div (if necessary) and position it 
+              let div = window.document.getElementById("code-annotation-line-highlight");
+              if (div === null) {
+                div = window.document.createElement("div");
+                div.setAttribute("id", "code-annotation-line-highlight");
+                div.style.position = 'absolute';
+                parent.appendChild(div);
+              }
+              div.style.top = top - 2 + "px";
+              div.style.height = height + 4 + "px";
+              div.style.left = 0;
+              let gutterDiv = window.document.getElementById("code-annotation-line-highlight-gutter");
+              if (gutterDiv === null) {
+                gutterDiv = window.document.createElement("div");
+                gutterDiv.setAttribute("id", "code-annotation-line-highlight-gutter");
+                gutterDiv.style.position = 'absolute';
+                const codeCell = window.document.getElementById(targetCell);
+                const gutter = codeCell.querySelector('.code-annotation-gutter');
+                gutter.appendChild(gutterDiv);
+              }
+              gutterDiv.style.top = top - 2 + "px";
+              gutterDiv.style.height = height + 4 + "px";
+            }
+            selectedAnnoteEl = annoteEl;
+          }
+        };
+        const unselectCodeLines = () => {
+          const elementsIds = ["code-annotation-line-highlight", "code-annotation-line-highlight-gutter"];
+          elementsIds.forEach((elId) => {
+            const div = window.document.getElementById(elId);
+            if (div) {
+              div.remove();
+            }
+          });
+          selectedAnnoteEl = undefined;
+        };
+          // Handle positioning of the toggle
+      window.addEventListener(
+        "resize",
+        throttle(() => {
+          elRect = undefined;
+          if (selectedAnnoteEl) {
+            selectCodeLines(selectedAnnoteEl);
+          }
+        }, 10)
+      );
+      function throttle(fn, ms) {
+      let throttle = false;
+      let timer;
+        return (...args) => {
+          if(!throttle) { // first call gets through
+              fn.apply(this, args);
+              throttle = true;
+          } else { // all the others get throttled
+              if(timer) clearTimeout(timer); // cancel #2
+              timer = setTimeout(() => {
+                fn.apply(this, args);
+                timer = throttle = false;
+              }, ms);
+          }
+        };
+      }
+        // Attach click handler to the DT
+        const annoteDls = window.document.querySelectorAll('dt[data-target-cell]');
+        for (const annoteDlNode of annoteDls) {
+          annoteDlNode.addEventListener('click', (event) => {
+            const clickedEl = event.target;
+            if (clickedEl !== selectedAnnoteEl) {
+              unselectCodeLines();
+              const activeEl = window.document.querySelector('dt[data-target-cell].code-annotation-active');
+              if (activeEl) {
+                activeEl.classList.remove('code-annotation-active');
+              }
+              selectCodeLines(clickedEl);
+              clickedEl.classList.add('code-annotation-active');
+            } else {
+              // Unselect the line
+              unselectCodeLines();
+              clickedEl.classList.remove('code-annotation-active');
+            }
+          });
+        }
+    const findCites = (el) => {
+      const parentEl = el.parentElement;
+      if (parentEl) {
+        const cites = parentEl.dataset.cites;
+        if (cites) {
+          return {
+            el,
+            cites: cites.split(' ')
+          };
+        } else {
+          return findCites(el.parentElement)
+        }
+      } else {
+        return undefined;
+      }
+    };
+    var bibliorefs = window.document.querySelectorAll('a[role="doc-biblioref"]');
+    for (var i=0; i<bibliorefs.length; i++) {
+      const ref = bibliorefs[i];
+      const citeInfo = findCites(ref);
+      if (citeInfo) {
+        tippyHover(citeInfo.el, function() {
+          var popup = window.document.createElement('div');
+          citeInfo.cites.forEach(function(cite) {
+            var citeDiv = window.document.createElement('div');
+            citeDiv.classList.add('hanging-indent');
+            citeDiv.classList.add('csl-entry');
+            var biblioDiv = window.document.getElementById('ref-' + cite);
+            if (biblioDiv) {
+              citeDiv.innerHTML = biblioDiv.innerHTML;
+            }
+            popup.appendChild(citeDiv);
+          });
+          return popup.innerHTML;
+        });
+      }
+    }
+  });
+  </script>
+</div> <!-- /content -->
+
+
+
+
+</body></html>

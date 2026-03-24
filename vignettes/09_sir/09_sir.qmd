@@ -1,0 +1,500 @@
+---
+title: "Case Study: SIR Iterated Filtering"
+subtitle: "Using PartiallyObservedMarkovProcesses.jl"
+author: ""
+date: ""
+engine: julia
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+## Introduction
+
+This case study demonstrates **iterated filtering** (MIF2) for maximum likelihood estimation in POMP models, applied to a simple SIR epidemic model. The material is adapted from the book chapter *"Iterated filtering methods for Markov process epidemic models"* by Theresa Stocks (Handbook of Infectious Disease Data Analysis, Chapman & Hall/CRC).
+
+We will cover:
+
+1. Building a **stochastic SIR model** with Euler-multinomial transitions and Poisson observations.
+2. Fitting the model using **MIF2** with a global search from random starting points.
+3. Constructing **profile likelihoods** for the transmission rate $\beta$ and recovery rate $\gamma$.
+4. Computing **Monte Carlo Adjusted Profile (MCAP)** confidence intervals.
+
+## Data
+
+The data are 50 weeks of simulated epidemic cases generated from an SIR model with true parameters $\beta = 1$, $\gamma = 0.5$, and population size $N = 10{,}000$.
+
+```{julia}
+#| output: false
+using PartiallyObservedMarkovProcesses
+using Distributions
+using DataFrames
+using CSV
+using Random
+using Statistics
+using TidierPlots
+
+Random.seed!(594709947)
+```
+
+```{julia}
+dat = CSV.read("data/sir_sim_data.csv", DataFrame)
+first(dat, 10)
+```
+
+```{julia}
+ggplot(dat, aes(x = :time, y = :cases)) +
+    geom_col(fill = :steelblue) +
+    labs(
+        x = "Time (weeks)",
+        y = "Weekly new cases",
+        title = "Simulated SIR Outbreak"
+    ) +
+    theme_minimal()
+```
+
+The epidemic peaks around week 14--15 with nearly 1000 cases per week, then declines as the susceptible pool is depleted.
+
+## Model
+
+### Stochastic SIR Process
+
+We use a standard SIR compartmental model with **Euler-multinomial** transitions:
+
+$$S \to I: \quad \text{EulerMultinom}(S,\ \beta I/N,\ \delta t)$$
+$$I \to R: \quad \text{EulerMultinom}(I,\ \gamma,\ \delta t)$$
+
+An accumulator variable $H$ tracks new infections over each observation interval. The state vector is $(S, I, R, H)$.
+
+```{julia}
+#| output: false
+sir_step = function (; t, S, I, R, H, Beta, gamma, N, dt, _...)
+    rate_SI = Float64(Beta) * I / Float64(N)
+    rate_IR = Float64(gamma)
+
+    # Euler-multinomial: S loses individuals to infection (and nothing else)
+    dN_SI = rand(Binomial(max(S, 0), 1.0 - exp(-rate_SI * dt)))
+    # Euler-multinomial: I loses individuals to recovery
+    dN_IR = rand(Binomial(max(I, 0), 1.0 - exp(-rate_IR * dt)))
+
+    (
+        S = S - dN_SI,
+        I = I + dN_SI - dN_IR,
+        R = R + dN_IR,
+        H = H + dN_SI,
+    )
+end
+```
+
+### Initial Conditions
+
+We start with a single infected individual in a fully susceptible population:
+
+```{julia}
+#| output: false
+sir_rinit = function (; N, _...)
+    (
+        S = round(Int, Float64(N)) - 1,
+        I = 1,
+        R = 0,
+        H = 0,
+    )
+end
+```
+
+### Measurement Model
+
+Observed cases follow a **Poisson** distribution with mean equal to the accumulated infections $H$:
+
+```{julia}
+#| output: false
+sir_rmeasure = function (; H, _...)
+    (cases = Float64(rand(Poisson(max(H, 0)))),)
+end
+
+sir_logdmeasure = function (; cases, H, _...)
+    logpdf(Poisson(max(H, 0)), round(Int, cases))
+end
+```
+
+### POMP Object
+
+We assemble all components into a `pomp` object:
+
+```{julia}
+#| output: false
+obs_data = [(cases = c,) for c in dat.cases]
+
+pt = parameter_trans(log = (:Beta, :gamma))
+
+sir = pomp(
+    obs_data;
+    t0       = 0.0,
+    times    = Float64.(dat.time),
+    params   = (Beta = 1.0, gamma = 0.5, N = 10000),
+    accumvars = (H = 0,),
+    rinit       = sir_rinit,
+    rprocess    = euler(sir_step; dt = 0.1),
+    rmeasure    = sir_rmeasure,
+    logdmeasure = sir_logdmeasure,
+    partrans    = pt,
+)
+
+println("SIR model: ", length(times(sir)), " time points")
+```
+
+### Quick Simulation Check
+
+```{julia}
+#| output: false
+sims = simulate(sir; nsim = 5)
+
+sim_dfs = vcat(
+    [begin
+        df_i = melt(sims[i])
+        df_i[!, :sim] .= string(i)
+        select(df_i, :time, :cases, :sim)
+    end for i in 1:length(sims)]...
+)
+
+data_df = DataFrame(time = Float64.(dat.time), cases = Float64.(dat.cases));
+```
+
+```{julia}
+ggplot() +
+    geom_line(sim_dfs, aes(x = :time, y = :cases, group = :sim),
+        color = :grey60, alpha = 0.5) +
+    geom_line(data_df, aes(x = :time, y = :cases),
+        color = :red, linewidth = 1) +
+    labs(
+        x = "Time (weeks)",
+        y = "Cases",
+        title = "Simulations (grey) vs. Data (red)"
+    ) +
+    theme_minimal()
+```
+
+## MIF2 Global Search
+
+We now fit the model using **iterated filtering** (MIF2). To avoid local optima, we perform a global search from multiple random starting points drawn from a hypercube over plausible parameter values.
+
+### Quick MIF2 Demo
+
+Here we run a single short MIF2 search to demonstrate the interface:
+
+```{julia}
+mif_demo = mif2(
+    sir;
+    Np = 200,
+    Nmif = 20,
+    params = (Beta = 0.8, gamma = 0.3, N = 10000),
+    rw_sd = (Beta = 0.02, gamma = 0.02),
+    cooling_fraction = 0.5,
+)
+
+println("Final params: Beta = ", round(coef(mif_demo).Beta, digits = 4),
+    ", gamma = ", round(coef(mif_demo).gamma, digits = 4))
+println("Final loglik = ", round(loglik(mif_demo), digits = 1))
+```
+
+### Pre-computed Global Search
+
+The full global search used 10 independent starts with $N_p = 1000$ particles and 100 MIF2 iterations. We load the pre-computed convergence traces:
+
+```{julia}
+traces = CSV.read("data/sir_mif_traces.csv", DataFrame; missingstring="NA")
+first(traces, 5)
+```
+
+```{julia}
+#| output: false
+traces_filt = filter(row -> row.iteration > 0 && !ismissing(row.loglik), traces)
+
+traces_long = vcat(
+    [DataFrame(
+        iteration = traces_filt.iteration,
+        start = string.(traces_filt.start),
+        value = Float64.(traces_filt[!, col]),
+        variable = fill(string(col), nrow(traces_filt))
+    ) for col in [:loglik, :Beta, :gamma]]...
+);
+```
+
+```{julia}
+ggplot(traces_long, aes(x = :iteration, y = :value, color = :start, group = :start)) +
+    geom_line(alpha = 0.7) +
+    facet_wrap(:variable, scales = :free_y, ncol = 1) +
+    labs(x = "MIF2 Iteration", y = "") +
+    theme_minimal()
+```
+
+All 10 starts converge to similar parameter values and log-likelihoods, giving confidence that the global maximum has been found.
+
+### Likelihood Evaluation
+
+After MIF2 convergence, the log-likelihood at each final parameter vector is evaluated using particle filters with more particles:
+
+```{julia}
+mif_results = CSV.read("data/sir_mif_eval.csv", DataFrame)
+sort!(mif_results, :logLik, rev = true);
+select(mif_results, :logLik, :logLik_se, :Beta, :gamma)
+```
+
+```{julia}
+best = mif_results[argmax(mif_results.logLik), :]
+println("MLE: Beta = $(round(best.Beta, digits=4)), gamma = $(round(best.gamma, digits=4))")
+println("logLik = $(round(best.logLik, digits=2)) (SE = $(round(best.logLik_se, digits=4)))")
+```
+
+The MLE is close to the true parameters ($\beta = 1$, $\gamma = 0.5$), as expected for this well-identified model.
+
+## Profile Likelihoods
+
+Profile likelihoods provide confidence intervals that properly account for the nonlinear geometry of the likelihood surface. For each fixed value of the focal parameter, the remaining parameters are optimized.
+
+### Load Profiles
+
+```{julia}
+prof_beta = CSV.read("data/sir_profile_beta.csv", DataFrame)
+prof_gamma = CSV.read("data/sir_profile_gamma.csv", DataFrame)
+println("Beta profile: ", nrow(prof_beta), " points, Beta range: ",
+    round(minimum(prof_beta.Beta), digits=3), " to ", round(maximum(prof_beta.Beta), digits=3))
+println("Gamma profile: ", nrow(prof_gamma), " points, gamma range: ",
+    round(minimum(prof_gamma.gamma), digits=3), " to ", round(maximum(prof_gamma.gamma), digits=3))
+```
+
+### MCAP Confidence Intervals
+
+The **Monte Carlo Adjusted Profile** (MCAP) method accounts for Monte Carlo error in the profile likelihood by using local polynomial smoothing with a quadratic correction (Ionides et al., 2017).
+
+```{julia}
+#| output: false
+using LinearAlgebra
+
+function mcap(lp, parameter; confidence = 0.95, lambda = 0.75, Ngrid = 1000)
+    n = length(parameter)
+    parameter_grid = range(minimum(parameter), maximum(parameter), length = Ngrid)
+
+    # Local polynomial (LOESS-like) smoothing via weighted quadratic regression
+    # For each grid point, fit a weighted local polynomial
+    smoothed_loglik = zeros(Ngrid)
+    for (k, xk) in enumerate(parameter_grid)
+        dist_k = abs.(parameter .- xk)
+        h = sort(dist_k)[max(1, round(Int, lambda * n))]
+        w = [d < h ? (1.0 - (d / h)^3)^3 : 0.0 for d in dist_k]
+        if sum(w) < 1e-10
+            smoothed_loglik[k] = NaN
+            continue
+        end
+        # Weighted local quadratic: lp ~ a0 + a1*(x-xk) + a2*(x-xk)^2
+        dx = parameter .- xk
+        X = hcat(ones(n), dx, dx .^ 2)
+        W = Diagonal(w)
+        coefs = (X' * W * X) \ (X' * W * lp)
+        smoothed_loglik[k] = coefs[1]
+    end
+
+    # Smooth argmax
+    best_k = argmax(smoothed_loglik)
+    smooth_arg_max = parameter_grid[best_k]
+
+    # Weighted quadratic fit for MCAP correction
+    dist = abs.(parameter .- smooth_arg_max)
+    included = dist .< sort(dist)[max(1, trunc(Int, lambda * n))]
+    maxdist = maximum(dist[included])
+    weight = zeros(n)
+    for i in 1:n
+        if included[i]
+            weight[i] = (1.0 - (dist[i] / maxdist)^3)^3
+        end
+    end
+
+    # Fit: lp ~ a*(-x^2) + b*x + c (weighted)
+    a_vec = -parameter .^ 2
+    b_vec = parameter
+    X_q = hcat(ones(n), a_vec, b_vec)
+    W_q = Diagonal(weight)
+    beta_q = (X_q' * W_q * X_q) \ (X_q' * W_q * lp)
+    c_fit, a_fit, b_fit = beta_q
+
+    # Variance from the fit
+    resid = lp .- X_q * beta_q
+    XtWX_inv = inv(X_q' * W_q * X_q)
+    sigma2 = sum(weight .* resid .^ 2) / max(sum(weight) - 3, 1)
+    V = sigma2 .* XtWX_inv
+    var_a = V[2, 2]
+    var_b = V[3, 3]
+    cov_ab = V[2, 3]
+
+    se_mc_sq = (1 / (4 * a_fit^2)) * (var_b - (2 * b_fit / a_fit) * cov_ab + (b_fit^2 / a_fit^2) * var_a)
+    se_stat_sq = 1 / (2 * abs(a_fit))
+
+    chi2_val = quantile(Chisq(1), confidence)
+    delta = chi2_val * (abs(a_fit) * abs(se_mc_sq) + 0.5)
+
+    loglik_diff = maximum(smoothed_loglik) .- smoothed_loglik
+    ci_idx = findall(loglik_diff .< delta)
+    ci = (minimum(parameter_grid[ci_idx]), maximum(parameter_grid[ci_idx]))
+
+    quadratic_vals = [c_fit + a_fit * (-x^2) + b_fit * x for x in parameter_grid]
+
+    return (
+        mle = smooth_arg_max,
+        ci = ci,
+        delta = delta,
+        parameter_grid = collect(parameter_grid),
+        smoothed = smoothed_loglik,
+        quadratic = quadratic_vals,
+        lp = lp,
+        parameter = parameter,
+    )
+end
+```
+
+### Beta Profile Plot
+
+```{julia}
+mcap_beta = mcap(prof_beta.logLik, prof_beta.Beta; lambda = 1.0)
+println("Beta: MLE = $(round(mcap_beta.mle, digits=4)), 95% CI = [$(round(mcap_beta.ci[1], digits=4)), $(round(mcap_beta.ci[2], digits=4))]")
+```
+
+```{julia}
+#| output: false
+points_beta = DataFrame(x = prof_beta.Beta, y = prof_beta.logLik)
+fit_beta = DataFrame(
+    x = mcap_beta.parameter_grid,
+    smoothed = mcap_beta.smoothed,
+    quadratic = mcap_beta.quadratic,
+)
+threshold_beta = DataFrame(
+    x = mcap_beta.parameter_grid,
+    y = fill(maximum(mcap_beta.smoothed) - mcap_beta.delta, length(mcap_beta.parameter_grid))
+);
+```
+
+```{julia}
+ggplot() +
+    geom_point(points_beta, aes(x = :x, y = :y), size = 2) +
+    geom_line(fit_beta, aes(x = :x, y = :smoothed), color = :grey25, linewidth = 1) +
+    geom_line(fit_beta, aes(x = :x, y = :quadratic), color = :grey50, linewidth = 0.8, linetype = :dash) +
+    geom_line(threshold_beta, aes(x = :x, y = :y), linewidth = 0.8) +
+    labs(x = "Beta", y = "Log-likelihood", title = "Profile Likelihood for Beta") +
+    theme_minimal()
+```
+
+### Gamma Profile Plot
+
+```{julia}
+mcap_gamma = mcap(prof_gamma.logLik, prof_gamma.gamma; lambda = 1.0)
+println("gamma: MLE = $(round(mcap_gamma.mle, digits=4)), 95% CI = [$(round(mcap_gamma.ci[1], digits=4)), $(round(mcap_gamma.ci[2], digits=4))]")
+```
+
+```{julia}
+#| output: false
+points_gamma = DataFrame(x = prof_gamma.gamma, y = prof_gamma.logLik)
+fit_gamma = DataFrame(
+    x = mcap_gamma.parameter_grid,
+    smoothed = mcap_gamma.smoothed,
+    quadratic = mcap_gamma.quadratic,
+)
+threshold_gamma = DataFrame(
+    x = mcap_gamma.parameter_grid,
+    y = fill(maximum(mcap_gamma.smoothed) - mcap_gamma.delta, length(mcap_gamma.parameter_grid))
+);
+```
+
+```{julia}
+ggplot() +
+    geom_point(points_gamma, aes(x = :x, y = :y), size = 2) +
+    geom_line(fit_gamma, aes(x = :x, y = :smoothed), color = :grey25, linewidth = 1) +
+    geom_line(fit_gamma, aes(x = :x, y = :quadratic), color = :grey50, linewidth = 0.8, linetype = :dash) +
+    geom_line(threshold_gamma, aes(x = :x, y = :y), linewidth = 0.8) +
+    labs(x = "gamma", y = "Log-likelihood", title = "Profile Likelihood for gamma") +
+    theme_minimal()
+```
+
+Both profile likelihoods include the true parameter values ($\beta = 1$, $\gamma = 0.5$) within their 95% confidence intervals, confirming that the inference procedure is working correctly.
+
+## Summary
+
+| Function / Component | Description |
+|---|---|
+| `pomp()` | Construct a PompObject from data and model components |
+| `euler()` | Euler method process plugin with specified time step |
+| `Binomial` | Euler-multinomial transitions via binomial draws |
+| `Poisson` | Measurement model distribution |
+| `mif2()` | Iterated filtering (IF2) for maximum likelihood |
+| `pfilter()` | Particle filter for likelihood evaluation |
+| `simulate()` | Forward stochastic simulation |
+| `melt()` | Convert PompObject to DataFrame |
+
+## Exercises
+
+**Exercise 1 (Particle filter).**
+Use `pfilter()` to evaluate the log-likelihood at the true parameters ($\beta = 1$, $\gamma = 0.5$, $N = 10{,}000$) with $N_p = 1000$ particles. Repeat 10 times and compute the mean and standard error. Compare with the MLE log-likelihood.
+
+**Exercise 2 (Starting values).**
+Repeat the MIF2 global search with 20 random starts instead of 10. Do all starts converge to the same region? Is the MLE estimate improved?
+
+**Exercise 3 (Profile resolution).**
+The beta profile used 30 grid points between 0.9 and 1.15. Recompute the profile with 50 grid points over a wider range (0.5 to 2.0). How does this affect the MCAP confidence interval?
+
+**Exercise 4 (Negative binomial measurement).**
+Replace the Poisson measurement model with a negative binomial:
+$$\text{cases} \sim \text{NegBin}(\text{size} = 1/k,\ \mu = H)$$
+Add $k$ as an additional estimated parameter. How does this affect the log-likelihood and parameter estimates?
+
+**Exercise 5 (Time step sensitivity).**
+Investigate how the Euler time step affects the results. Compare `dt = 0.1`, `0.01`, and `0.5`. How does the log-likelihood change? At what point does the Euler approximation break down?
+
+---
+
+## Benchmarks
+
+```{julia}
+#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+b_sim = @benchmark simulate($sir; nsim=1, params=$(coef(sir))) samples=10 evals=1
+b_pf = @benchmark pfilter($sir; Np=1000, params=$(coef(sir))) samples=5 evals=1
+
+bench_df = DataFrame(
+    operation = ["simulate", "pfilter (Np=1000)"],
+    median_ms = [median(b_sim).time / 1e6, median(b_pf).time / 1e6],
+    mean_ms = [mean(b_sim).time / 1e6, mean(b_pf).time / 1e6],
+    min_ms = [minimum(b_sim).time / 1e6, minimum(b_pf).time / 1e6],
+    language = ["Julia", "Julia"]
+)
+CSV.write("results/09_benchmarks.csv", bench_df)
+```
+
+```{julia}
+#| label: save-results
+#| output: false
+# Save log-likelihood and MLE for cross-language comparison
+pf_result = pfilter(sir; Np=1000, params=coef(sir))
+loglik_df = DataFrame(
+    Np = [1000],
+    loglik = [loglik(pf_result)],
+    language = ["Julia"]
+)
+CSV.write("results/09_loglik.csv", loglik_df)
+
+sir_params = coef(sir)
+mle_df = DataFrame(
+    parameter = collect(keys(sir_params)),
+    value = collect(values(sir_params)),
+    language = fill("Julia", length(sir_params))
+)
+CSV.write("results/09_mle.csv", mle_df)
+```

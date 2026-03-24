@@ -1,0 +1,645 @@
+---
+title: "Case Study: Ebola Forecasting"
+subtitle: "Using PartiallyObservedMarkovProcesses.jl"
+author: ""
+date: ""
+engine: julia
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+## Introduction
+
+The 2014--2015 West Africa Ebola virus disease (EVD) outbreak was the largest and most sustained EVD outbreak in history, affecting Guinea, Sierra Leone, and Liberia. This case study uses the outbreak data to illustrate several key topics in the POMP framework:
+
+1. Building a **mechanistic transmission model** (SEIR with gamma-distributed latent period).
+2. **Profile likelihood** for estimating key epidemiological parameters.
+3. **Model criticism** using diagnostic probes.
+4. **Forecasting** with uncertainty quantification via an empirical Bayes approach.
+
+The material is adapted from the [SBIED short course](https://kingaa.github.io/sbied/) (Lesson 7) by Aaron A. King and Edward L. Ionides.
+
+## Data
+
+We use WHO Situation Report data for the three most-affected countries. The `cases` column gives the estimated weekly incidence, derived from interpolation of cumulative case counts.
+
+```{julia}
+#| output: false
+using PartiallyObservedMarkovProcesses
+using Distributions
+using DataFrames
+using CSV
+using Random
+using Statistics
+using TidierPlots
+
+Random.seed!(594709947)
+```
+
+```{julia}
+dat = CSV.read("data/ebola_data.csv", DataFrame)
+first(dat, 10)
+```
+
+```{julia}
+ggplot(dat, aes(x = :date, y = :cases, color = :country)) +
+    geom_line(linewidth = 1) +
+    labs(
+        x = "date",
+        y = "cases (weekly incidence)",
+        title = "2014 West Africa Ebola Outbreak"
+    ) +
+    theme_minimal()
+```
+
+Population sizes for the three countries:
+
+```{julia}
+populations = Dict(
+    "Guinea" => 10628972,
+    "SierraLeone" => 6190280,
+    "Liberia" => 4092310
+)
+```
+
+## The SEIR Model
+
+### Model Structure
+
+We use a stochastic SEIR model with a **gamma-distributed latent (incubation) period**. The gamma distribution is implemented via the **linear chain trick**: the single $E$ compartment is replaced by `nstageE` = 3 sequential sub-compartments $E_1, E_2, E_3$. Each individual progresses through these stages at rate `nstageE * alpha`, so the total sojourn time in E has a gamma distribution with shape `nstageE` and mean $1/\alpha$.
+
+```
+        beta*I/N         3*alpha      3*alpha      3*alpha      gamma
+  S  ----------> E1 ----------> E2 ----------> E3 ----------> I ----------> R
+```
+
+The transitions are:
+
+$$S \to E_1: \quad \text{Binomial}(S,\ 1 - e^{-\beta I / N \cdot \delta t})$$
+
+$$E_i \to E_{i+1}: \quad \text{Binomial}(E_i,\ 1 - e^{-3\alpha \cdot \delta t})$$
+
+$$I \to R: \quad \text{Binomial}(I,\ 1 - e^{-\gamma \cdot \delta t})$$
+
+where $\beta = R_0 \cdot \gamma$ is the transmission rate.
+
+### Measurement Model
+
+Reported cases follow a **negative binomial** distribution:
+
+$$\text{cases} \sim \text{NegBin}(\text{size} = 1/k,\ \mu = \rho \cdot N_{EI})$$
+
+where $N_{EI}$ is the number of transitions from $E_3$ to $I$ (new infections) during the observation interval, $\rho$ is the reporting probability, and $k$ is the overdispersion parameter.
+
+### Implementation
+
+We implement the SEIR model using pure Julia functions.
+
+```{julia}
+nstageE = 3
+
+ebola_rinit = function (; N, S_0, E_0, I_0, R_0, _...)
+    m = Float64(N) / (Float64(S_0) + Float64(E_0) + Float64(I_0) + Float64(R_0))
+    E_each = round(Int, m * Float64(E_0) / nstageE)
+    (
+        S = round(Int, m * Float64(S_0)),
+        E1 = E_each,
+        E2 = E_each,
+        E3 = E_each,
+        I = round(Int, m * Float64(I_0)),
+        R = round(Int, m * Float64(R_0)),
+        N_EI = 0,
+        N_IR = 0,
+    )
+end
+```
+
+The process model step function implements the stochastic Euler transitions:
+
+```{julia}
+ebola_step = function (; t, S, E1, E2, E3, I, R, N_EI, N_IR,
+                         N, R0, alpha, gamma, dt, _...)
+    beta = Float64(R0) * Float64(gamma)
+    lambda = beta * I / Float64(N)
+
+    # Transitions
+    transS  = rand(Binomial(S,  1.0 - exp(-lambda * dt)))
+    transE1 = rand(Binomial(E1, 1.0 - exp(-nstageE * Float64(alpha) * dt)))
+    transE2 = rand(Binomial(E2, 1.0 - exp(-nstageE * Float64(alpha) * dt)))
+    transE3 = rand(Binomial(E3, 1.0 - exp(-nstageE * Float64(alpha) * dt)))
+    transI  = rand(Binomial(I,  1.0 - exp(-Float64(gamma) * dt)))
+
+    (
+        S    = S - transS,
+        E1   = E1 + transS  - transE1,
+        E2   = E2 + transE1 - transE2,
+        E3   = E3 + transE2 - transE3,
+        I    = I  + transE3 - transI,
+        R    = R  + transI,
+        N_EI = N_EI + transE3,
+        N_IR = N_IR + transI,
+    )
+end
+```
+
+The measurement model:
+
+```{julia}
+ebola_rmeasure = function (; rho, k, N_EI, _...)
+    mu = Float64(rho) * N_EI
+    if Float64(k) > 0.0
+        r = 1.0 / Float64(k)
+        (cases = Float64(rand(NegativeBinomial(r, r / (r + mu)))),)
+    else
+        (cases = Float64(rand(Poisson(mu))),)
+    end
+end
+
+ebola_logdmeasure = function (; cases, rho, k, N_EI, _...)
+    mu = Float64(rho) * N_EI
+    if Float64(k) > 0.0
+        r = 1.0 / Float64(k)
+        logpdf(NegativeBinomial(r, r / (r + mu)), round(Int, cases))
+    else
+        logpdf(Poisson(mu), round(Int, cases))
+    end
+end
+```
+
+### Model Constructor
+
+We wrap the model construction in a function:
+
+```{julia}
+function ebolaModel(country::String; timestep = 0.1)
+    pop = populations[country]
+    ctry_dat = filter(row -> row.country == country, dat)
+
+    weeks = ctry_dat.week
+    cases_obs = ctry_dat.cases
+
+    obs_data = [(cases = c,) for c in cases_obs]
+
+    pomp(
+        obs_data;
+        t0       = minimum(weeks) - 1.0,
+        times    = Float64.(weeks),
+        params   = (N = pop, R0 = 1.5, alpha = 0.62,
+                    gamma = 1.0, rho = 0.2, k = 0.35,
+                    S_0 = 1.0, E_0 = 0.00001, I_0 = 0.00001, R_0 = 0.0),
+        accumvars = (N_EI = 0, N_IR = 0),
+        rinit       = ebola_rinit,
+        rprocess    = discrete_time(ebola_step; dt = timestep),
+        rmeasure    = ebola_rmeasure,
+        logdmeasure = ebola_logdmeasure,
+    )
+end
+```
+
+Create model objects:
+
+```{julia}
+gin = ebolaModel("Guinea")
+sle = ebolaModel("SierraLeone")
+lbr = ebolaModel("Liberia")
+println("Guinea model: ", length(times(gin)), " time points")
+println("Sierra Leone model: ", length(times(sle)), " time points")
+println("Liberia model: ", length(times(lbr)), " time points")
+```
+
+## Parameter Estimates
+
+Profile likelihoods were computed over the basic reproduction number $R_0$ and the overdispersion parameter $k$ for each country (computations not shown here; see the [SBIED materials](https://kingaa.github.io/sbied/ebola/) for details).
+
+```{julia}
+profs = CSV.read("data/ebola_profiles.csv", DataFrame)
+first(profs, 5)
+```
+
+```{julia}
+# Plot profile likelihoods for R0
+profs_R0 = filter(row -> row.profile == "R0", profs)
+
+# Compute delta log-likelihood per country
+profs_R0_plot = DataFrame()
+for ctry in unique(profs_R0.country)
+    sub = filter(row -> row.country == ctry, profs_R0)
+    max_ll = maximum(sub.loglik)
+    sub_copy = copy(sub)
+    sub_copy[!, :dll] = sub_copy.loglik .- max_ll
+    # Keep best loglik per R0 value
+    sort!(sub_copy, :dll, rev = true)
+    unique_sub = unique(sub_copy, :R0)
+    append!(profs_R0_plot, unique_sub)
+end
+
+threshold_99 = -0.5 * quantile(Chisq(1), 0.99)
+println("99% confidence threshold: ", round(threshold_99, digits = 2))
+
+ggplot(profs_R0_plot, aes(x = :R0, y = :dll, color = :country)) +
+    geom_point(size = 2) +
+    labs(
+        x = "R0",
+        y = "profile log likelihood",
+        title = "Profile Likelihood for R0"
+    ) +
+    theme_minimal()
+```
+
+```{julia}
+# Plot profile likelihoods for k
+profs_k = filter(row -> row.profile == "k", profs)
+
+profs_k_plot = DataFrame()
+for ctry in unique(profs_k.country)
+    sub = filter(row -> row.country == ctry, profs_k)
+    max_ll = maximum(sub.loglik)
+    sub_copy = copy(sub)
+    sub_copy[!, :dll] = sub_copy.loglik .- max_ll
+    sort!(sub_copy, :dll, rev = true)
+    unique_sub = unique(sub_copy, :k)
+    append!(profs_k_plot, unique_sub)
+end
+
+ggplot(profs_k_plot, aes(x = :k, y = :dll, color = :country)) +
+    geom_point(size = 2) +
+    labs(
+        x = "k",
+        y = "profile log likelihood",
+        title = "Profile Likelihood for k (overdispersion)"
+    ) +
+    theme_minimal()
+```
+
+Key observations:
+
+- **$R_0$** is estimated near 1.2--1.5, consistent with published estimates for the 2014 outbreak.
+- **$k$** (overdispersion) is poorly identified, especially for Guinea and Liberia where data are sparser.
+
+### Simulations at the MLE
+
+Using the MLE parameters for Guinea, we can visually check whether simulations match the data:
+
+```{julia}
+# Extract MLE for Guinea from profiles
+gin_profs = filter(row -> row.country == "Guinea", profs)
+best_row = gin_profs[argmax(gin_profs.loglik), :]
+
+gin_mle = (
+    N = best_row.N, R0 = best_row.R0, alpha = best_row.alpha,
+    gamma = best_row.gamma, rho = best_row.rho, k = best_row.k,
+    S_0 = best_row.S_0, E_0 = best_row.E_0,
+    I_0 = best_row.I_0, R_0 = best_row.R_0,
+)
+
+println("MLE R0 = ", best_row.R0)
+println("MLE k = ", best_row.k)
+```
+
+```{julia}
+# Simulate at MLE and compare to data
+gin_dat = filter(row -> row.country == "Guinea", dat)
+
+sims_gin = simulate(gin; nsim = 20, params = gin_mle)
+
+# Build DataFrame of simulations
+sim_dfs = vcat(
+    [begin
+        df_i = melt(sims_gin[i])
+        df_i[!, :sim] .= string(i)
+        select(df_i, :time, :cases, :sim)
+    end for i in 1:length(sims_gin)]...
+)
+
+# Observed data
+data_df = DataFrame(
+    time = Float64.(gin_dat.week),
+    cases = gin_dat.cases,
+)
+
+ggplot() +
+    geom_line(sim_dfs, aes(x = :time, y = :cases, group = :sim),
+        color = :grey60, alpha = 0.5) +
+    geom_line(data_df, aes(x = :time, y = :cases),
+        color = :red, linewidth = 1) +
+    labs(
+        x = "week",
+        y = "cases",
+        title = "Guinea: Simulations (grey) vs. Data (red)"
+    ) +
+    theme_minimal()
+```
+
+## Model Criticism via Probes
+
+A model may fit the data reasonably well in terms of likelihood but still fail to capture important qualitative features. **Probes** (summary statistics) provide a complementary form of model assessment.
+
+### Growth Rate Probe
+
+A simple probe computes the growth rate of the epidemic by fitting a linear regression to log-transformed cases:
+
+```{julia}
+function growth_rate_probe(y)
+    cases = [yi.cases for yi in y]
+    n = length(cases)
+    x = collect(1:n)
+    lc = log1p.(cases)
+    # Simple linear regression
+    x_mean = mean(x)
+    y_mean = mean(lc)
+    slope = sum((x .- x_mean) .* (lc .- y_mean)) / sum((x .- x_mean).^2)
+    [slope]
+end
+```
+
+```{julia}
+probe_result = probe(gin; probes = [growth_rate_probe], nsim = 500, params = gin_mle)
+
+println("Data probe value: ", round.(probe_result.data_probes, digits = 4))
+println("Simulation mean:  ", round.(mean(probe_result.sim_probes, dims = 1), digits = 4))
+println("Synthetic loglik: ", round(probe_result.synth_logLik, digits = 2))
+```
+
+```{julia}
+# Quantile of data probe among simulations
+sim_slopes = probe_result.sim_probes[:, 1]
+data_slope = probe_result.data_probes[1]
+pctile = mean(sim_slopes .< data_slope) * 100
+println("Growth rate: data = $(round(data_slope, digits=4)), percentile = $(round(pctile, digits=1))%")
+```
+
+### Growth Rate + Residual SD
+
+Adding the standard deviation of the regression residuals tests whether the model captures the variability around the trend:
+
+```{julia}
+function growth_rate_plus_probe(y)
+    cases = [yi.cases for yi in y]
+    n = length(cases)
+    x = collect(1:n)
+    lc = log1p.(cases)
+    x_mean = mean(x)
+    y_mean = mean(lc)
+    slope = sum((x .- x_mean) .* (lc .- y_mean)) / sum((x .- x_mean).^2)
+    intercept = y_mean - slope * x_mean
+    residuals = lc .- (intercept .+ slope .* x)
+    [slope, std(residuals)]
+end
+```
+
+```{julia}
+probe_result2 = probe(gin; probes = [growth_rate_plus_probe], nsim = 500, params = gin_mle)
+
+probe_names = ["growth rate", "residual SD"]
+for j in 1:length(probe_result2.data_probes)
+    sim_vals = probe_result2.sim_probes[:, j]
+    data_val = probe_result2.data_probes[j]
+    pctile = mean(sim_vals .< data_val) * 100
+    println("$(probe_names[j]): data=$(round(data_val, digits=4)), percentile=$(round(pctile, digits=1))%")
+end
+```
+
+### Comprehensive Probes
+
+We combine growth rate, quantile, and autocorrelation probes for a thorough assessment:
+
+```{julia}
+probe_result3 = probe(gin;
+    probes = [
+        growth_rate_plus_probe,
+        probe_quantile(:cases, probs = [0.25, 0.75]),
+        probe_acf(:cases, lags = 1:2),
+    ],
+    nsim = 500,
+    params = gin_mle
+)
+
+all_probe_names = ["growth rate", "residual SD", "Q25", "Q75", "ACF lag 1", "ACF lag 2"]
+for j in 1:length(probe_result3.data_probes)
+    sim_vals = probe_result3.sim_probes[:, j]
+    data_val = probe_result3.data_probes[j]
+    pctile = mean(sim_vals .< data_val) * 100
+    name = j <= length(all_probe_names) ? all_probe_names[j] : "probe $j"
+    println("$(name): data=$(round(data_val, digits=4)), percentile=$(round(pctile, digits=1))%")
+end
+
+println("\nSynthetic log-likelihood: ", round(probe_result3.synth_logLik, digits = 2))
+```
+
+## Forecasting
+
+We demonstrate a simplified **empirical Bayes forecast** for Sierra Leone. The approach:
+
+1. Select parameter sets within the 99% profile confidence region.
+2. For each parameter set, run a particle filter to obtain the log-likelihood.
+3. Simulate continuous trajectories extending beyond the calibration period into the forecast horizon.
+4. Weight the forecasts by their particle filter likelihoods.
+
+### Setup
+
+```{julia}
+Random.seed!(988077383)
+horizon = 13  # weeks to forecast
+```
+
+### Parameter Design
+
+We identify parameters within the 99% confidence region from the profile likelihoods:
+
+```{julia}
+sle_profs = filter(row -> row.country == "SierraLeone", profs)
+sle_profs = sle_profs[.!(ismissing.(sle_profs.loglik)), :]
+max_ll = maximum(sle_profs.loglik)
+threshold = max_ll - 0.5 * quantile(Chisq(1), 0.99)
+sle_good = filter(row -> row.loglik > threshold, sle_profs)
+
+println("Parameters within 99% CI: ", nrow(sle_good), " sets")
+```
+
+```{julia}
+# Sample 10 parameter sets from the good region
+n_params = min(10, nrow(sle_good))
+param_rows = sle_good[1:n_params, :]
+```
+
+### Running Particle Filters and Forecasts
+
+For each parameter set, we run a particle filter on the calibration data and then simulate continuous trajectories that extend beyond the calibration period into the forecast horizon. This avoids the discontinuity that would arise from reinitializing states at the forecast boundary:
+
+```{julia}
+sle_dat = filter(row -> row.country == "SierraLeone", dat)
+
+# Build an extended model covering calibration + projection
+max_time = maximum(times(sle))
+proj_times = collect((max_time + 1.0):(max_time + Float64(horizon)))
+extended_times = vcat(Float64.(times(sle)), proj_times)
+extended_obs = vcat(
+    [(cases = c,) for c in sle_dat.cases],
+    [(cases = 0.0,) for _ in 1:horizon]
+)
+
+sle_extended = pomp(
+    extended_obs;
+    t0       = minimum(times(sle)) - 1.0,
+    times    = extended_times,
+    params   = sle.params,
+    accumvars = (N_EI = 0, N_IR = 0),
+    rinit       = ebola_rinit,
+    rprocess    = discrete_time(ebola_step; dt = 0.1),
+    rmeasure    = ebola_rmeasure,
+    logdmeasure = ebola_logdmeasure,
+)
+
+all_sims = DataFrame()
+
+for j in 1:n_params
+    row = param_rows[j, :]
+    p = (N = row.N, R0 = row.R0, alpha = row.alpha,
+         gamma = row.gamma, rho = row.rho, k = row.k,
+         S_0 = row.S_0, E_0 = row.E_0,
+         I_0 = row.I_0, R_0 = 0.0)
+
+    # Run particle filter on calibration data for weighting
+    pf = pfilter(sle; Np = 1000, params = p)
+    ll = loglik(pf)
+
+    # Simulate continuous trajectories covering calibration + projection
+    full_sims = simulate(sle_extended; nsim = 5, params = p)
+
+    for i in 1:length(full_sims)
+        df_i = melt(full_sims[i])
+        df_i[!, :param_set] .= j
+        df_i[!, :sim_id] .= string(j, "_", i)
+        df_i[!, :period] .= ifelse.(df_i.time .<= max_time, "calibration", "projection")
+        df_i[!, :loglik] .= ll
+        append!(all_sims, select(df_i, :time, :cases, :param_set, :sim_id, :period, :loglik))
+    end
+end
+
+println("Total simulation rows: ", nrow(all_sims))
+```
+
+### Weighted Forecast Quantiles
+
+We weight each simulation by its particle filter likelihood and compute quantiles:
+
+```{julia}
+#| output: false
+# Compute weights
+all_sims[!, :weight] = exp.(all_sims.loglik .- mean(all_sims.loglik))
+
+# Compute weighted quantiles per time and period
+simq = DataFrame()
+for gdf in groupby(all_sims, [:time, :period])
+    t = gdf.time[1]
+    per = gdf.period[1]
+    w = gdf.weight
+    c = gdf.cases
+    # Sort by cases for weighted quantile computation
+    idx = sortperm(c)
+    c_sorted = c[idx]
+    w_sorted = w[idx]
+    cumw = cumsum(w_sorted) ./ sum(w_sorted)
+    lower = c_sorted[findfirst(cumw .>= 0.025)]
+    med = c_sorted[findfirst(cumw .>= 0.5)]
+    upper = c_sorted[findfirst(cumw .>= 0.975)]
+    push!(simq, (time = t, period = per, lower = lower, median = med, upper = upper))
+end
+sort!(simq, :time)
+
+obs_df = DataFrame(
+    time = Float64.(sle_dat.week),
+    cases = sle_dat.cases
+);
+```
+
+### Forecast Plot
+
+```{julia}
+ggplot() +
+    geom_ribbon(simq, aes(x = :time, ymin = :lower, ymax = :upper, fill = :period), alpha = 0.3) +
+    geom_line(simq, aes(x = :time, y = :median, color = :period)) +
+    geom_point(obs_df, aes(x = :time, y = :cases), color = :black, size = 2) +
+    labs(
+        x = "week",
+        y = "cases (weekly)",
+        title = "Sierra Leone: Empirical Bayes Forecast",
+    ) +
+    theme_minimal()
+```
+
+The forecast interval captures the substantial uncertainty arising from imprecise parameter estimates and stochastic process variability.
+
+## Summary
+
+| Function / Component | Description |
+|---|---|
+| `pomp()` | Construct a PompObject from data and model components |
+| `discrete_time()` | Process plugin for Euler-like stepping |
+| `Binomial` / `NegativeBinomial` | Stochastic transitions and measurement model |
+| `pfilter()` | Bootstrap particle filter |
+| `probe()` | Model criticism via summary statistics |
+| `simulate()` | Forward simulation from model |
+| `melt()` | Convert PompObject to DataFrame |
+
+## Exercises
+
+**Exercise 1 (Country comparison).**
+Repeat the simulations-at-MLE analysis for Sierra Leone or Liberia. Do the simulations match the data as well as for Guinea?
+
+**Exercise 2 (Measurement model).**
+The measurement model uses a negative binomial distribution with overdispersion parameter $k$. What happens if you fix $k \to 0$ (Poisson case)? Modify `ebola_logdmeasure` and rerun the particle filter.
+
+**Exercise 3 (Probe design).**
+Design additional probes to test whether the model captures the timing and magnitude of the epidemic peak. Hint: consider probes that extract the time of maximum cases and the maximum value.
+
+**Exercise 4 (Forecast horizon).**
+How does the width of the forecast interval grow with the forecast horizon? Repeat the forecast with `horizon = 4`, `8`, `13`, and `26` weeks and compare the 95% interval widths.
+
+**Exercise 5 (Number of E stages).**
+Investigate how the number of latent stages affects the model. Modify the model to use 1, 3, or 10 E stages. How do simulations differ?
+
+---
+
+## Benchmarks
+
+```{julia}
+#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+b_sim = @benchmark simulate($gin; nsim=1, params=$gin_mle) samples=10 evals=1
+b_pf = @benchmark pfilter($gin; Np=1000, params=$gin_mle) samples=5 evals=1
+
+bench_df = DataFrame(
+    operation = ["simulate", "pfilter (Np=1000)"],
+    median_ms = [median(b_sim).time / 1e6, median(b_pf).time / 1e6],
+    mean_ms = [mean(b_sim).time / 1e6, mean(b_pf).time / 1e6],
+    min_ms = [minimum(b_sim).time / 1e6, minimum(b_pf).time / 1e6],
+    language = ["Julia", "Julia"]
+)
+CSV.write("results/07_benchmarks.csv", bench_df)
+```
+
+```{julia}
+#| label: save-results
+#| output: false
+# Save log-likelihood for cross-language comparison
+pf_result = pfilter(gin; Np=1000, params=gin_mle)
+loglik_df = DataFrame(
+    Np = [1000],
+    loglik = [loglik(pf_result)],
+    language = ["Julia"]
+)
+CSV.write("results/07_loglik.csv", loglik_df)
+```

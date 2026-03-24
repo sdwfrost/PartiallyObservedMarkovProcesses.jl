@@ -1,0 +1,3 @@
+operation,median_ms,mean_ms,min_ms,language
+simulate (dt=0.1),0.151542,0.1641376,0.145042,Julia
+"simulate (dt=0.1, make_sir)",0.1479375,0.1529626,0.141375,Julia

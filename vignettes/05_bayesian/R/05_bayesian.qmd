@@ -1,0 +1,831 @@
+---
+title: "Bayesian Inference for POMP Models"
+subtitle: "pomp (R)"
+author: ""
+date: last-modified
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+engine: knitr
+---
+
+```{r}
+#| label: setup
+#| include: false
+library(pomp)
+library(tidyverse)
+set.seed(20240223L)
+```
+
+## Introduction
+
+Maximum likelihood estimation (covered in the MIF2 vignette) seeks the single
+parameter vector $\hat\theta$ that maximises $p_\theta(y_{1:T})$.
+**Bayesian inference** instead treats the parameters as random variables and
+seeks the full *posterior distribution*
+
+$$
+p(\theta \mid y_{1:T}) \;\propto\; p(\theta) \; p_\theta(y_{1:T}),
+$$
+
+where $p(\theta)$ is the *prior* encoding beliefs about $\theta$ before
+seeing the data, and $p_\theta(y_{1:T})$ is the likelihood.
+
+The posterior summarises all uncertainty about $\theta$ given the data and the
+prior.  It supports:
+
+- **Point estimates** (posterior mean, median, or mode).
+- **Credible intervals**: e.g., the 95% highest-density interval.
+- **Model comparison** via marginal likelihoods (Bayes factors).
+- **Prediction** by integrating forecasts over posterior uncertainty.
+
+For POMP models, the likelihood $p_\theta(y_{1:T})$ is intractable in closed
+form; it must be estimated by a particle filter.  This creates two computational
+challenges: (1) the likelihood is stochastic, and (2) evaluating it is
+expensive.  The three algorithms in this vignette address these challenges in
+different ways.
+
+### Algorithms Covered
+
+| Algorithm | Strategy | Key tuning |
+|-----------|----------|------------|
+| `pmcmc`   | Particle MCMC: exact-approximate MCMC with particle filter likelihood | `Nmcmc`, `Np`, proposal |
+| `bsmc2`   | Liu-West sequential Monte Carlo | `Np`, `smooth` |
+| `abc`     | Approximate Bayesian Computation with probes | `Nabc`, `probes`, `epsilon` |
+
+## Setup
+
+```{r}
+#| label: libs
+#| message: false
+#| warning: false
+library(pomp)
+library(tidyverse)
+set.seed(20240223L)
+```
+
+## The Gompertz Model
+
+We use the Gompertz population model throughout this vignette.
+The latent state process is:
+
+$$X_{t+1} = K^{1-S} \, X_t^S \, \varepsilon_t, \qquad S = e^{-r},
+  \quad \varepsilon_t \sim \mathrm{LogNormal}(0, \sigma)$$
+
+Observations are log-normally distributed around the latent population:
+
+$$Y_t \sim \mathrm{LogNormal}(\log X_t, \tau)$$
+
+| Parameter | Description |
+|-----------|-------------|
+| $r$       | Per-capita growth rate |
+| $K$       | Carrying capacity |
+| $\sigma$  | Process noise standard deviation |
+| $\tau$    | Measurement noise standard deviation |
+| $X_0$     | Initial population size |
+
+### Simulate Data
+
+```{r}
+#| label: gompertz
+po <- gompertz(
+  r=0.1, K=200, sigma=0.1, tau=0.1, X_0=150,
+  times=1:50, t0=0
+)
+plot(po, main="Simulated Gompertz data")
+```
+
+```{r}
+#| label: show-params
+coef(po)
+```
+
+## Specifying Prior Distributions
+
+A Bayesian analysis requires specifying a prior $p(\theta)$ over the model
+parameters.  In **pomp**, priors are specified via two C snippets (or R
+functions) that become slots of the `pomp` object:
+
+- **`rprior`**: simulates one draw from the prior distribution.
+- **`dprior`**: evaluates the (log) prior density at a given parameter vector.
+
+Both follow the same C snippet convention as `rprocess`, `rmeasure`, etc.
+
+### Choosing Priors for the Gompertz Model
+
+We use independent uniform priors on all five parameters:
+
+$$
+r \sim \mathrm{Uniform}(0.01, 1.0), \quad
+K \sim \mathrm{Uniform}(50, 500), \quad
+\sigma \sim \mathrm{Uniform}(0.01, 1.0),
+$$
+$$
+\tau \sim \mathrm{Uniform}(0.01, 0.5), \quad
+X_0 \sim \mathrm{Uniform}(50, 300).
+$$
+
+```{r}
+#| label: priors
+# Prior simulator (rprior): draw one sample
+rp <- Csnippet("
+  r   = runif(0.01, 1.0);
+  K   = runif(50.0, 500.0);
+  sigma = runif(0.01, 1.0);
+  tau   = runif(0.01, 0.5);
+  X_0   = runif(50.0, 300.0);
+")
+
+# Log prior density (dprior)
+dp <- Csnippet("
+  lik = dunif(r,     0.01, 1.0,   1) +
+        dunif(K,     50.0, 500.0, 1) +
+        dunif(sigma, 0.01, 1.0,   1) +
+        dunif(tau,   0.01, 0.5,   1) +
+        dunif(X_0,   50.0, 300.0, 1);
+  if (!give_log) lik = exp(lik);
+")
+```
+
+### Attaching Priors to the Model
+
+Priors are added to the `pomp` object using `pomp()`:
+
+```{r}
+#| label: attach-priors
+po_bayes <- pomp(po,
+  rprior = rp,
+  dprior = dp,
+  paramnames = c("r", "K", "sigma", "tau", "X_0")
+)
+po_bayes
+```
+
+We can verify the prior by drawing samples and checking the density:
+
+```{r}
+#| label: check-prior
+# Draw 5 samples from the prior
+rprior(po_bayes, params=coef(po_bayes)) |> head(5)
+```
+
+## Particle MCMC (PMCMC)
+
+### The Algorithm
+
+Particle MCMC (Andrieu, Doucet & Holenstein 2010) is an exact-approximate
+Markov chain Monte Carlo algorithm.  It combines a standard Metropolis-Hastings
+step with a particle filter to estimate the likelihood.
+
+At each MCMC iteration $m$:
+
+1. **Propose** a new parameter vector from the proposal kernel:
+   $$\theta^\star \sim q(\cdot \mid \theta^{m-1})$$
+
+2. **Estimate the likelihood** by running a particle filter with $N_p$ particles:
+   $$\hat p_{\theta^\star}(y_{1:T}) = \text{pfilter}(\theta^\star, N_p)$$
+
+3. **Compute the acceptance ratio**:
+   $$\alpha = \frac{\hat p_{\theta^\star}(y_{1:T}) \; p(\theta^\star)}
+                   {\hat p_{\theta^{m-1}}(y_{1:T}) \; p(\theta^{m-1})}
+              \cdot \frac{q(\theta^{m-1} \mid \theta^\star)}{q(\theta^\star \mid \theta^{m-1})}$$
+
+4. **Accept or reject**: set $\theta^m = \theta^\star$ with probability
+   $\min(1, \alpha)$; otherwise set $\theta^m = \theta^{m-1}$.
+
+A key theoretical result (Andrieu et al. 2010) is that despite using a
+*noisy* likelihood estimate, the PMCMC chain has the correct posterior
+$p(\theta \mid y_{1:T})$ as its stationary distribution, provided the
+particle filter is unbiased — which the bootstrap filter guarantees.
+
+### MCMC Proposals
+
+The proposal kernel $q(\theta^\star \mid \theta^{m-1})$ controls how the chain
+explores parameter space.  Two built-in kernels are available:
+
+**`mvn_diag_rw`**: a multivariate normal random walk with a *diagonal*
+covariance matrix (independent perturbations per parameter):
+$$\theta^\star = \theta^{m-1} + \epsilon, \quad \epsilon \sim \mathcal{N}(0, \mathrm{diag}(\sigma^2))$$
+
+**`mvn_rw`**: a multivariate normal random walk with a *full* covariance
+matrix $\Sigma$, allowing correlated proposals:
+$$\theta^\star = \theta^{m-1} + \epsilon, \quad \epsilon \sim \mathcal{N}(0, \Sigma)$$
+
+For an efficient chain, the proposal standard deviations should be tuned so
+that the acceptance rate is roughly 15–40%.
+
+```{r}
+#| label: proposal
+# Diagonal random walk proposal on (r, K, sigma) only
+proposal <- mvn_diag_rw(c(r=0.02, K=5.0, sigma=0.02))
+```
+
+### Running PMCMC
+
+```{r}
+#| label: pmcmc-run
+starting_params <- c(r=0.15, K=220, sigma=0.15, tau=0.1, X_0=150)
+
+mcp <- pmcmc(
+  po_bayes,
+  Nmcmc    = 500,
+  Np       = 200,
+  proposal = proposal,
+  params   = starting_params
+)
+mcp
+```
+
+### Examining the Acceptance Rate
+
+A target acceptance rate of 15–40% is typical for random-walk Metropolis.
+If the rate is too low, reduce the proposal standard deviations; if too high,
+increase them.
+
+```{r}
+#| label: acceptance
+acc <- mcp@accepts
+cat("Accepted:", acc, "of 500 proposals\n")
+cat("Acceptance rate:", round(100 * acc / 500, 1), "%\n")
+```
+
+### Extracting and Plotting Traces
+
+The `traces()` function extracts the full MCMC history as a named matrix.
+Piping through `melt()` converts it to long format suitable for `ggplot2`.
+
+```{r}
+#| label: traces
+tr <- traces(mcp)
+dim(tr)
+colnames(tr)
+```
+
+```{r}
+#| label: trace-plots
+#| fig.width: 9
+#| fig.height: 3
+traces(mcp, pars=c("r", "K", "sigma")) |>
+  as.data.frame() |>
+  mutate(iteration = row_number()) |>
+  pivot_longer(-iteration, names_to="name", values_to="value") |>
+  ggplot(aes(x=iteration, y=value)) +
+  geom_line(linewidth=0.4, color="steelblue", alpha=0.8) +
+  facet_wrap(~name, scales="free_y") +
+  labs(x="MCMC iteration", y="Parameter value",
+       title="PMCMC trace plots") +
+  theme_bw()
+```
+
+```{r}
+#| label: loglik-trace
+#| fig.width: 6
+#| fig.height: 3
+traces(mcp, pars="loglik") |>
+  as.data.frame() |>
+  mutate(iteration = row_number()) |>
+  ggplot(aes(x=iteration, y=loglik)) +
+  geom_line(linewidth=0.4, color="darkgreen", alpha=0.8) +
+  labs(x="MCMC iteration", y="log likelihood",
+       title="PMCMC log-likelihood trace") +
+  theme_bw()
+```
+
+### Posterior Summaries
+
+After discarding an initial *burn-in* period, the remaining samples approximate
+draws from the posterior distribution.
+
+```{r}
+#| label: posterior-summary
+burnin <- 100
+tr_post <- traces(mcp) |>
+  as.data.frame() |>
+  mutate(iteration = row_number()) |>
+  filter(iteration > burnin)
+
+tr_post |>
+  select(r, K, sigma, tau, X_0) |>
+  pivot_longer(everything()) |>
+  group_by(name) |>
+  summarise(
+    mean  = mean(value),
+    sd    = sd(value),
+    q2.5  = quantile(value, 0.025),
+    q97.5 = quantile(value, 0.975),
+    .groups = "drop"
+  ) |>
+  knitr::kable(digits=4, caption="PMCMC posterior summaries (after burn-in)")
+```
+
+```{r}
+#| label: posterior-histograms
+#| fig.width: 9
+#| fig.height: 3
+true_vals <- c(r=0.1, K=200, sigma=0.1, tau=0.1, X_0=150)
+
+tr_post |>
+  select(r, K, sigma) |>
+  pivot_longer(everything(), names_to="parameter", values_to="value") |>
+  ggplot(aes(x=value)) +
+  geom_histogram(bins=30, fill="steelblue", alpha=0.7, color="white") +
+  geom_vline(
+    data=tibble(parameter=c("r","K","sigma"), truth=c(0.1, 200, 0.1)),
+    aes(xintercept=truth), linetype="dashed", color="red", linewidth=1
+  ) +
+  facet_wrap(~parameter, scales="free") +
+  labs(x="Value", y="Count", title="PMCMC posterior histograms") +
+  theme_bw()
+```
+
+### Using a Full Covariance Proposal
+
+After a pilot run, the empirical posterior covariance can be used to build a
+more efficient proposal:
+
+```{r}
+#| label: full-cov-proposal
+pilot_mat <- tr_post |>
+  select(r, K, sigma) |>
+  as.matrix()
+
+# Empirical covariance, scaled by 2.38²/d (optimal for Gaussian targets)
+d <- 3
+Sigma_tuned <- (2.38^2 / d) * cov(pilot_mat)
+round(Sigma_tuned, 6)
+```
+
+```{r}
+#| label: pmcmc-full-cov
+proposal_full <- mvn_rw(Sigma_tuned)
+
+mcp2 <- pmcmc(
+  po_bayes,
+  Nmcmc    = 500,
+  Np       = 200,
+  proposal = proposal_full,
+  params   = starting_params
+)
+cat("Tuned acceptance rate:",
+    round(100 * mcp2@accepts / 500, 1), "%\n")
+```
+
+## Liu-West BSMC2
+
+### The Algorithm
+
+The Liu-West filter (`bsmc2`, Liu & West 2001) is a sequential Monte Carlo
+algorithm that approximates the *joint* posterior over parameters and states
+simultaneously, in a single forward pass through the data.
+
+The algorithm maintains a *weighted particle cloud*
+$\{(\theta_j, w_j)\}_{j=1}^{N_p}$ representing the current approximation
+to the parameter posterior.  At each observation time $t_n$:
+
+1. **Propagate**: for each particle, draw a new state $x_{n,j}$ from the
+   process model conditioned on $x_{n-1,j}$ and $\theta_j$.
+
+2. **Smooth parameters**: form *shrunk* parameter proposals
+   $$\mu_j = a\,\theta_j + (1-a)\,\bar\theta, \qquad a = \sqrt{1 - h^2}$$
+   where $h$ is the `smooth` parameter and $\bar\theta$ is the weighted mean.
+   Propose a new parameter
+   $$\theta_j^\star \sim \mathcal{N}(\mu_j,\, h^2\,\hat V)$$
+   where $\hat V$ is the weighted variance of the particle cloud.
+
+3. **Reweight**: update weights using the measurement density:
+   $$w_j \propto p_{\theta_j^\star}(y_n \mid x_{n,j})$$
+
+4. **Resample** when the effective sample size drops below a threshold.
+
+The key tuning parameter `smooth` $= h \in (0, 1)$ controls the balance
+between kernel bandwidth (exploration) and variance inflation (shrinkage).
+Smaller `smooth` values preserve more of the original posterior structure;
+larger values allow wider exploration but introduce more variance inflation.
+
+### Running BSMC2
+
+```{r}
+#| label: bsmc2-run
+bs <- bsmc2(
+  po_bayes,
+  Np     = 1000,
+  smooth = 0.1,
+  params = starting_params
+)
+bs
+```
+
+```{r}
+#| label: bsmc2-loglik
+cat("Log evidence estimate:", round(logLik(bs), 3), "\n")
+```
+
+### Extracting Posterior Samples
+
+The posterior particles are stored in the `@post` slot of the result object.
+Transposing and converting to a data frame gives a tidy format for plotting.
+
+```{r}
+#| label: bsmc2-posterior
+#| fig.width: 9
+#| fig.height: 3
+as.data.frame(t(bs@post)) |>
+  pivot_longer(everything(), names_to="name", values_to="value") |>
+  filter(name %in% c("r", "K", "sigma")) |>
+  ggplot(aes(x=value)) +
+  geom_histogram(bins=30, fill="darkorange", alpha=0.7, color="white") +
+  geom_vline(
+    data=tibble(name=c("r","K","sigma"), truth=c(0.1, 200, 0.1)),
+    aes(xintercept=truth), linetype="dashed", color="red", linewidth=1
+  ) +
+  facet_wrap(~name, scales="free") +
+  labs(x="Value", y="Count", title="BSMC2 posterior histograms") +
+  theme_bw()
+```
+
+```{r}
+#| label: bsmc2-summary
+as.data.frame(t(bs@post)) |>
+  select(r, K, sigma, tau, X_0) |>
+  pivot_longer(everything()) |>
+  group_by(name) |>
+  summarise(
+    mean  = mean(value),
+    sd    = sd(value),
+    q2.5  = quantile(value, 0.025),
+    q97.5 = quantile(value, 0.975),
+    .groups = "drop"
+  ) |>
+  knitr::kable(digits=4, caption="BSMC2 posterior summaries")
+```
+
+## Approximate Bayesian Computation (ABC)
+
+### The Algorithm
+
+Approximate Bayesian Computation (ABC) is a likelihood-free method suitable for
+models where the measurement density is unavailable or computationally
+prohibitive.  Instead of evaluating $p_\theta(y_{1:T})$, ABC uses **summary
+statistics** (probes) $\phi(y)$ to assess whether simulated data resemble the
+observed data.
+
+The ABC-MCMC algorithm (Marjoram et al. 2003) at each iteration $m$:
+
+1. **Propose** $\theta^\star \sim q(\cdot \mid \theta^{m-1})$.
+
+2. **Simulate** a dataset $\tilde y_{1:T}$ from the model at $\theta^\star$.
+
+3. **Compute** the distance between observed and simulated probes:
+   $$d(\theta^\star) = \sum_{k=1}^d \left(\frac{\phi_k(y) - \phi_k(\tilde y)}{\delta_k}\right)^2$$
+   where $\delta_k$ is a scale factor for probe $k$.
+
+4. **Accept** $\theta^\star$ if $d(\theta^\star) \leq \epsilon^2$; otherwise
+   keep $\theta^{m-1}$.
+
+The result is an approximate sample from the *ABC posterior*
+$p_\epsilon(\theta \mid \phi(y))$, which converges to the true posterior as
+$\epsilon \to 0$ (at the cost of an increasingly low acceptance rate).
+
+**Choosing probes**: probes should be *sufficient* or near-sufficient for the
+parameters of interest.  Common choices include the mean, standard deviation,
+and autocorrelations of the observations.
+
+**Choosing $\epsilon$**: smaller $\epsilon$ gives a better approximation but
+lower acceptance.  A practical approach is to start large and decrease until
+the approximation is acceptable.
+
+### Defining Probes
+
+```{r}
+#| label: abc-probes
+probes_list <- list(
+  probe_mean("Y"),
+  probe_sd("Y"),
+  probe_acf("Y", lags=1:3)
+)
+
+# Inspect probe values on the observed data
+pr <- probe(po_bayes, probes=probes_list, nsim=200, params=coef(po_bayes))
+cat("Observed probe values:\n")
+print(round(pr@datvals, 4))
+cat("\nSimulated probe means:\n")
+print(round(colMeans(pr@simvals), 4))
+```
+
+### Running ABC
+
+```{r}
+#| label: abc-run
+# Scale: one per probe element
+n_probes_total <- length(pr@datvals)
+scale_vec <- rep(1.0, n_probes_total)
+
+ab <- abc(
+  po_bayes,
+  Nabc     = 500,
+  probes   = probes_list,
+  scale    = scale_vec,
+  epsilon  = 2.0,
+  proposal = proposal,
+  params   = starting_params
+)
+ab
+```
+
+```{r}
+#| label: abc-acceptance
+cat("Acceptance rate:", round(100 * ab@accepts / 500, 1), "%\n")
+```
+
+### Examining ABC Output
+
+```{r}
+#| label: abc-trace-plots
+#| fig.width: 9
+#| fig.height: 3
+traces(ab, pars=c("r", "K", "sigma")) |>
+  as.data.frame() |>
+  mutate(iteration = row_number()) |>
+  pivot_longer(-iteration, names_to="name", values_to="value") |>
+  ggplot(aes(x=iteration, y=value)) +
+  geom_line(linewidth=0.4, color="purple", alpha=0.8) +
+  facet_wrap(~name, scales="free_y") +
+  labs(x="ABC iteration", y="Parameter value",
+       title="ABC trace plots") +
+  theme_bw()
+```
+
+```{r}
+#| label: abc-posterior
+burnin_abc <- 100
+traces(ab) |>
+  as.data.frame() |>
+  mutate(iteration = row_number()) |>
+  filter(iteration > burnin_abc) |>
+  select(r, K, sigma, tau, X_0) |>
+  pivot_longer(everything()) |>
+  group_by(name) |>
+  summarise(
+    mean  = mean(value),
+    sd    = sd(value),
+    q2.5  = quantile(value, 0.025),
+    q97.5 = quantile(value, 0.975),
+    .groups = "drop"
+  ) |>
+  knitr::kable(digits=4,
+               caption="ABC posterior summaries (after burn-in)")
+```
+
+```{r}
+#| label: abc-histograms
+#| fig.width: 9
+#| fig.height: 3
+traces(ab) |>
+  as.data.frame() |>
+  mutate(iteration = row_number()) |>
+  filter(iteration > burnin_abc) |>
+  select(r, K, sigma) |>
+  pivot_longer(everything(), names_to="parameter", values_to="value") |>
+  ggplot(aes(x=value)) +
+  geom_histogram(bins=30, fill="purple", alpha=0.7, color="white") +
+  geom_vline(
+    data=tibble(parameter=c("r","K","sigma"), truth=c(0.1, 200, 0.1)),
+    aes(xintercept=truth), linetype="dashed", color="red", linewidth=1
+  ) +
+  facet_wrap(~parameter, scales="free") +
+  labs(x="Value", y="Count", title="ABC posterior histograms") +
+  theme_bw()
+```
+
+### Effect of the Tolerance $\epsilon$
+
+A smaller tolerance $\epsilon$ forces the ABC posterior to concentrate near
+the true posterior but reduces the acceptance rate.
+
+```{r}
+#| label: abc-epsilon
+#| message: false
+epsilons <- c(5.0, 2.0, 1.0, 0.5)
+acc_rates <- sapply(epsilons, function(eps) {
+  res <- abc(po_bayes,
+    Nabc=200, probes=probes_list, scale=scale_vec,
+    epsilon=eps, proposal=proposal, params=starting_params
+  )
+  res@accepts / 200
+})
+
+tibble(epsilon=epsilons, acceptance_rate=round(100 * acc_rates, 1)) |>
+  knitr::kable(col.names=c("epsilon", "Acceptance rate (%)"),
+               caption="ABC acceptance rate vs tolerance")
+```
+
+## Comparing the Three Bayesian Methods
+
+Each method has distinct advantages and limitations:
+
+| Property | PMCMC | BSMC2 | ABC |
+|----------|-------|-------|-----|
+| Requires `dmeasure` | Yes | Yes | No |
+| Requires `dprior` | Yes | Yes | No |
+| Exact posterior (asymptotically) | Yes | Approx | No ($\epsilon > 0$) |
+| Log evidence | No | Yes | No |
+| Sequential (one-pass) | No | Yes | No |
+| Computationally efficient | Moderate | Fast | Low (when $\epsilon$ small) |
+| Handles model misspecification | No | No | Partially |
+
+**PMCMC** is the gold standard for small-to-moderate models: it targets the
+exact posterior and can be continued to reduce MCMC error.
+
+**BSMC2** is attractive when a quick one-pass estimate is needed, or when
+the marginal likelihood (model evidence) is required for model comparison.
+
+**ABC** is the method of choice when the measurement density is unavailable
+or intractable.  Good probe choice is critical.
+
+### Visual Comparison
+
+```{r}
+#| label: comparison-r
+#| fig.width: 7
+#| fig.height: 4
+r_pmcmc <- traces(mcp)  |> as.data.frame() |> mutate(iteration=row_number()) |> filter(iteration > 100)  |> pull(r)
+r_bsmc  <- as.data.frame(t(bs@post)) |> pull(r)
+r_abc   <- traces(ab)   |> as.data.frame() |> mutate(iteration=row_number()) |> filter(iteration > 100)  |> pull(r)
+
+bind_rows(
+  tibble(method="PMCMC", r=r_pmcmc),
+  tibble(method="BSMC2", r=r_bsmc),
+  tibble(method="ABC",   r=r_abc)
+) |>
+  ggplot(aes(x=r, fill=method)) +
+  geom_histogram(bins=30, alpha=0.5, position="identity", color="white") +
+  geom_vline(xintercept=0.1, linetype="dashed", color="black", linewidth=1) +
+  scale_fill_manual(values=c(PMCMC="steelblue", BSMC2="darkorange", ABC="purple")) +
+  labs(x="r", y="Count", fill="Method",
+       title="Posterior for r: all three methods") +
+  theme_bw()
+```
+
+```{r}
+#| label: comparison-K
+#| fig.width: 7
+#| fig.height: 4
+K_pmcmc <- traces(mcp)  |> as.data.frame() |> mutate(iteration=row_number()) |> filter(iteration > 100)  |> pull(K)
+K_bsmc  <- as.data.frame(t(bs@post)) |> pull(K)
+K_abc   <- traces(ab)   |> as.data.frame() |> mutate(iteration=row_number()) |> filter(iteration > 100)  |> pull(K)
+
+bind_rows(
+  tibble(method="PMCMC", K=K_pmcmc),
+  tibble(method="BSMC2", K=K_bsmc),
+  tibble(method="ABC",   K=K_abc)
+) |>
+  ggplot(aes(x=K, fill=method)) +
+  geom_histogram(bins=30, alpha=0.5, position="identity", color="white") +
+  geom_vline(xintercept=200, linetype="dashed", color="black", linewidth=1) +
+  scale_fill_manual(values=c(PMCMC="steelblue", BSMC2="darkorange", ABC="purple")) +
+  labs(x="K", y="Count", fill="Method",
+       title="Posterior for K: all three methods") +
+  theme_bw()
+```
+
+## Practical Guidelines
+
+1. **Start with PMCMC** for models where `dmeasure` is available and the
+   dataset is not too large.  Use at least `Np = 200` particles per filter step;
+   increase `Np` if the acceptance rate is erratic.
+
+2. **Tune the proposal** before a long run.  A pilot run of `Nmcmc = 200` is
+   enough to estimate the posterior covariance for the `mvn_rw` proposal.
+   Target an acceptance rate of 15–40%.
+
+3. **Check convergence** via trace plots.  Parameters should look like a
+   stationary, well-mixing time series.  Use a burn-in of at least 10% of
+   the total iterations.
+
+4. **Use BSMC2** when you need the log marginal likelihood for model
+   comparison, or as a quick one-pass diagnostic.
+
+5. **Use ABC** when no measurement density is available, but invest time in
+   choosing informative probes and calibrating $\epsilon$ by checking that
+   the acceptance rate is not too low (> 1–5% is desirable).
+
+6. **More particles reduce variance** in all three algorithms.  Double `Np` to
+   roughly halve the variance of the likelihood estimate (PMCMC, BSMC2) or the
+   probe-simulation noise (ABC).
+
+## Exercises
+
+1. **Effect of `Np`**: Run `pmcmc` with `Np = 50`, `Np = 200`, and `Np = 500`.
+   How does the acceptance rate change?  How do the posterior marginals compare?
+   Explain why more particles improve the mixing of the MCMC chain.
+
+2. **Informative prior**: Replace the uniform priors with informative normal
+   priors centred on the true values (with small variance).  How does the
+   posterior change?  Now shift the prior mean away from the truth.  At what
+   point does the prior dominate the likelihood?
+
+3. **Proposal tuning**: Run a pilot `pmcmc` with `mvn_diag_rw` and compute the
+   empirical covariance of the post-burn-in samples.  Use this covariance to
+   construct a `mvn_rw` proposal.  Does the acceptance rate improve?
+
+4. **BSMC2 sensitivity**: Run `bsmc2` with `smooth = 0.01`, `0.1`, and `0.5`.
+   How does the smoothing parameter affect the posterior spread and the log
+   evidence estimate?
+
+5. **ABC tolerance**: Run `abc` with $\epsilon = 5, 2, 1, 0.5, 0.2$.  Plot the
+   posterior mean of $r$ and its 95% credible interval as a function of
+   $\epsilon$.  At what $\epsilon$ does the ABC posterior stabilise?
+
+6. **Custom probe**: Implement a probe that returns the lag-1 autocorrelation
+   of the log-transformed observations.  Add it to `probes_list` and re-run
+   `abc`.  Does it improve the accuracy of the posterior for $r$?
+
+7. **Convergence diagnostics**: Run two independent `pmcmc` chains from very
+   different starting points.  Overlay their trace plots.  Do they converge
+   to the same distribution?  Compute the Gelman-Rubin $\hat R$ statistic
+   using the `coda` package.
+
+## References
+
+::: {#refs}
+:::
+
+- Andrieu, C., Doucet, A. & Holenstein, R. (2010). Particle Markov chain Monte
+  Carlo methods. *J. R. Stat. Soc. B* **72**, 269–342.
+- Liu, J. & West, M. (2001). Combined parameter and state estimation in
+  simulation-based filtering. In: *Sequential Monte Carlo Methods in Practice*,
+  Doucet, A., de Freitas, N. & Gordon, N. (eds.), Springer, 197–223.
+- Marjoram, P., Molitor, J., Plagnol, V. & Tavaré, S. (2003). Markov chain
+  Monte Carlo without likelihoods. *Proc. Natl. Acad. Sci. USA* **100**,
+  15324–15328.
+- Sisson, S. A., Fan, Y. & Beaumont, M. (2019). *Handbook of Approximate
+  Bayesian Computation*. Chapman & Hall/CRC.
+
+---
+
+## Benchmarks
+
+```{r}
+#| label: benchmarks
+#| message: false
+library(microbenchmark)
+
+mb <- microbenchmark(
+  pmcmc = pmcmc(po_bayes, Np = 100, Nmcmc = 10,
+    proposal = proposal),
+  times = 3
+)
+print(mb)
+
+bench_df <- data.frame(
+  operation = "pmcmc (Np=100, Nmcmc=10)",
+  median_ms = summary(mb)$median,
+  mean_ms = summary(mb)$mean,
+  min_ms = summary(mb)$min,
+  language = "R"
+)
+```
+
+## Julia vs R Comparison
+
+```{r}
+#| label: comparison
+#| message: false
+julia_bench <- tryCatch(
+  read.csv("../results/05_benchmarks.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_bench)) {
+  comparison <- rbind(julia_bench, bench_df)
+  cat("### Timing Comparison\n\n")
+  print(knitr::kable(comparison, digits = 2))
+} else {
+  cat("Julia benchmark results not yet available.\n")
+  cat("Run the Julia vignette first to generate results/05_benchmarks.csv\n")
+}
+```
+
+```{r}
+#| label: posterior-comparison
+#| message: false
+julia_post <- tryCatch(
+  read.csv("../results/05_posterior_summary.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_post)) {
+  cat("\n### Posterior Summary Comparison\n\n")
+  print(julia_post)
+} else {
+  cat("Julia posterior summary not yet available.\n")
+}
+```

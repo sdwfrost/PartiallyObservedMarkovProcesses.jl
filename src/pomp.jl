@@ -27,6 +27,10 @@ struct PompObject{
     logdmeasure::Union{Function,Nothing}
     rprior::Union{Function,Nothing}
     logdprior::Union{Function,Nothing}
+    skeleton::Union{Function,PompPlugin,Nothing}
+    partrans::Union{Function,Nothing}
+    emeasure::Union{Function,Nothing}
+    vmeasure::Union{Function,Nothing}
     userdata::U
     PompObject(
         ;t0,
@@ -43,6 +47,10 @@ struct PompObject{
         logdmeasure=nothing,
         rprior=nothing,
         logdprior=nothing,
+        skeleton=nothing,
+        partrans=nothing,
+        emeasure=nothing,
+        vmeasure=nothing,
         userdata=(;),
     ) = begin
         params = repair(params)
@@ -57,6 +65,7 @@ struct PompObject{
             params,init_state,states,obs,
             rinit,rprocess,rmeasure,logdmeasure,
             rprior,logdprior,
+            skeleton,partrans,emeasure,vmeasure,
             userdata
         )
     end
@@ -78,6 +87,10 @@ struct PompObject{
         logdmeasure = missing,
         rprior = missing,
         logdprior = missing,
+        skeleton = missing,
+        partrans = missing,
+        emeasure = missing,
+        vmeasure = missing,
         userdata = missing,
     ) = begin
         if ismissing(t0)
@@ -122,6 +135,18 @@ struct PompObject{
         if ismissing(logdprior)
             logdprior = pomp(object).logdprior
         end
+        if ismissing(skeleton)
+            skeleton = pomp(object).skeleton
+        end
+        if ismissing(partrans)
+            partrans = pomp(object).partrans
+        end
+        if ismissing(emeasure)
+            emeasure = pomp(object).emeasure
+        end
+        if ismissing(vmeasure)
+            vmeasure = pomp(object).vmeasure
+        end
         if ismissing(userdata)
             userdata = pomp(object).userdata
         end
@@ -139,6 +164,7 @@ struct PompObject{
             rinit,rprocess,
             rmeasure,logdmeasure,
             rprior,logdprior,
+            skeleton,partrans,emeasure,vmeasure,
             userdata
         )
     end
@@ -211,6 +237,10 @@ pomp(
     logdmeasure::Union{Function,Nothing} = nothing,
     rprior::Union{Function,Nothing} = nothing,
     logdprior::Union{Function,Nothing} = nothing,
+    skeleton::Union{Function,<:PompPlugin,Nothing} = nothing,
+    partrans::Union{Function,Nothing} = nothing,
+    emeasure::Union{Function,Nothing} = nothing,
+    vmeasure::Union{Function,Nothing} = nothing,
     userdata::Union{<:NamedTuple,Nothing} = nothing,
 ) where {Y<:NamedTuple,T1<:Time,T<:Time,P<:NamedTuple} = begin
     if T != T1
@@ -239,6 +269,10 @@ pomp(
         logdmeasure=logdmeasure,
         rprior=rprior,
         logdprior=logdprior,
+        skeleton=skeleton,
+        partrans=partrans,
+        emeasure=emeasure,
+        vmeasure=vmeasure,
         userdata=userdata
     )
 end
@@ -280,6 +314,10 @@ pomp(
     logdmeasure::Union{Function,Nothing,Missing} = missing,
     rprior::Union{Function,Nothing,Missing} = missing,
     logdprior::Union{Function,Nothing,Missing} = missing,
+    skeleton::Union{Function,PompPlugin,Nothing,Missing} = missing,
+    partrans::Union{Function,Nothing,Missing} = missing,
+    emeasure::Union{Function,Nothing,Missing} = missing,
+    vmeasure::Union{Function,Nothing,Missing} = missing,
     userdata::Union{<:NamedTuple,Nothing,Missing} = missing,
 ) = begin
     PompObject(
@@ -293,6 +331,10 @@ pomp(
         logdmeasure=logdmeasure,
         rprior=rprior,
         logdprior=logdprior,
+        skeleton=skeleton,
+        partrans=partrans,
+        emeasure=emeasure,
+        vmeasure=vmeasure,
         userdata=userdata,
         init_state=nothing,
         states=nothing

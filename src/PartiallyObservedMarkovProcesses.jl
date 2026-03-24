@@ -2,6 +2,9 @@ module PartiallyObservedMarkovProcesses
 
 import PartiallyObservedMarkovProcesses as POMP
 
+using LinearAlgebra
+using Statistics
+
 ## Time is the (abstract) type for times.
 const Time = Union{Int64,Float64}
 const RealTime = Float64
@@ -17,7 +20,7 @@ include("reshape.jl")
 export pomp, PompObject, AbstractPompObject
 include("pomp.jl")
 
-export times, timezero, obs, init_state, states, coef
+export times, timezero, obs, init_state, states, coef, loglik, traces
 include("helpers.jl")
 
 export rinit, rinit!
@@ -49,6 +52,45 @@ include("simulate.jl")
 
 export pfilter
 include("pfilter.jl")
+
+export partrans, parameter_trans, log_trans, logit_trans, barycentric_trans, compose_transform
+include("partrans.jl")
+
+export trajectory
+include("trajectory.jl")
+
+export mif2, rw_sd, Mif2dPompObject
+include("mif2.jl")
+
+export mvn_diag_rw, mvn_rw
+include("proposals.jl")
+
+export pmcmc, PmcmcdPompObject
+include("pmcmc.jl")
+
+export traj_match_objfun
+include("traj_match.jl")
+
+export probe, ProbedPompObject
+include("probes.jl")
+
+export probe_mean, probe_var, probe_sd, probe_acf, probe_ccf, probe_quantile, probe_period
+include("basic_probes.jl")
+
+export abc, AbcdPompObject
+include("abc.jl")
+
+export probe_match_objfun
+include("probe_match.jl")
+
+export bsmc2, Bsmc2dPompObject
+include("bsmc2.jl")
+
+export enkf, eakf, EnkfdPompObject
+include("enkf.jl")
+
+export wpfilter, WpfilterdPompObject
+include("wpfilter.jl")
 
 export melt
 include("melt.jl")

@@ -1,0 +1,2 @@
+operation,median_ms,mean_ms,min_ms,language
+"pmcmc (Np=100, Nmcmc=10)",2.479042,2.4746806666666665,2.458916,Julia

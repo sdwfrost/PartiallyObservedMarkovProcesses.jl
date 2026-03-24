@@ -1,0 +1,596 @@
+---
+title: "Getting Started with POMP Models in R"
+author: "pomp package"
+date: today
+engine: knitr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+## What is a POMP Model?
+
+A **Partially Observed Markov Process** (POMP) — also called a state-space model or
+hidden Markov model — is a statistical framework for modeling systems where the
+underlying dynamics are hidden and only imperfectly measured.
+
+A POMP model has two layers:
+
+1. **The process model** describes the latent (hidden) state $X_t$ evolving through
+   time according to a Markov process:
+   $$X_t \mid X_{t-1} \sim f_{X}(x_t \mid x_{t-1}; \theta)$$
+
+2. **The measurement model** describes how observations $Y_t$ are generated from the
+   latent state at each time point:
+   $$Y_t \mid X_t \sim f_{Y}(y_t \mid x_t; \theta)$$
+
+The key challenge: we observe $Y_t$ but not $X_t$, and we want to learn about
+both the hidden states and the parameters $\theta$.
+
+**`pomp`** (King et al.) provides a unified R interface for specifying and working
+with POMP models: simulating trajectories, particle filtering, and performing
+statistical inference via a range of algorithms.
+
+---
+
+## The Gompertz Population Model
+
+We introduce POMP concepts using a classic example: the **Gompertz model** for
+population dynamics. This model describes how a wildlife population fluctuates
+around a carrying capacity.
+
+### The Model Equations
+
+**State process** (year-to-year population dynamics):
+$$X_t = X_{t-1}^S \cdot K^{1-S} \cdot \varepsilon_t$$
+
+where:
+
+- $X_t$ is the true population size at year $t$
+- $K$ is the carrying capacity (equilibrium population)
+- $S = e^{-r}$ is the strength of density dependence ($r > 0$ is the growth rate)
+- $\varepsilon_t \sim \mathrm{LogNormal}(0, \sigma_p)$ is multiplicative process noise
+
+When $X_{t-1} < K$, the population tends to grow; when $X_{t-1} > K$, it tends
+to shrink. The noise $\varepsilon_t$ captures environmental stochasticity.
+
+**Measurement model** (observation of the true population):
+$$\mathrm{pop}_t \sim \mathrm{LogNormal}(\log X_t, \sigma_m)$$
+
+where $\mathrm{pop}_t$ is the observed census count and $\sigma_m$ is measurement
+error.
+
+**Parameters:**
+
+| Parameter  | Meaning                              |
+|------------|--------------------------------------|
+| $r$        | intrinsic growth rate                |
+| $K$        | carrying capacity                    |
+| $\sigma_p$ | process noise standard deviation     |
+| $\sigma_m$ | measurement noise standard deviation |
+| $X_0$      | initial population size              |
+
+### The Data: *Parus major* (Great Tit)
+
+The dataset contains annual census counts of great tits (*Parus major*) in
+Wytham Wood, Oxfordshire, UK, from 1960 to 1986 (27 observations).
+
+---
+
+## Setup
+
+Load the **pomp** package and the **tidyverse** for data manipulation and plotting:
+
+```{r}
+#| message: false
+#| warning: false
+library(pomp)
+library(tidyverse)
+```
+
+---
+
+## The *Parus major* Data
+
+The `parus` dataset is included with the **pomp** package. It is a data frame with
+columns `year` (integer) and `pop` (integer census count).
+
+```{r}
+# The parus dataset is built into pomp
+data("parus", package = "pomp")
+head(parus)
+```
+
+```{r}
+# Quick look at the data
+ggplot(parus, aes(x = year, y = pop)) +
+  geom_point(size = 2) +
+  geom_line(alpha = 0.4) +
+  scale_y_sqrt() +
+  labs(
+    title = expression(paste(italic("Parus major"), " census, Wytham Wood")),
+    x = "Year",
+    y = "Population (sqrt scale)"
+  ) +
+  theme_bw()
+```
+
+---
+
+## Building a POMP Object from Scratch
+
+We now build a `pomp` object encoding the Gompertz model applied to the *Parus major*
+data. In **pomp**, model components are specified either as R functions or as
+**C snippets** (`Csnippet()`). C snippets are faster because they are compiled
+to native code; we use them here for all components.
+
+### Specifying `rinit`: the Initial State
+
+`rinit` draws the latent state at time $t_0$, one step before the first observation.
+The C snippet receives all parameters as double-precision C variables.
+State variables are assigned by name:
+
+```{r}
+rinit_gompertz <- Csnippet("
+  // Set the initial population to X_0
+  X = X_0;
+")
+```
+
+### Specifying `rprocess`: the State Transition
+
+`rprocess` advances the state from one time step to the next.
+We use the `discrete_time()` plugin, which calls the step function once per
+unit time interval. Inside the snippet, `rlnorm(mu, sigma)` draws from
+$\mathrm{LogNormal}(\mu, \sigma)$:
+
+```{r}
+rprocess_gompertz <- discrete_time(
+  Csnippet("
+    double S = exp(-r);
+    // Gompertz step: X_new = X^S * K^(1-S) * eps, eps ~ LogNormal(0, sigma_p)
+    X = pow(X, S) * pow(K, 1.0 - S) * rlnorm(0.0, sigma_p);
+  "),
+  delta.t = 1
+)
+```
+
+### Specifying `rmeasure`: the Observation Simulator
+
+`rmeasure` generates a simulated observation from the current latent state.
+The observable variable `pop` (matching the column name in the data frame) is
+assigned inside the snippet:
+
+```{r}
+rmeasure_gompertz <- Csnippet("
+  // Observed pop ~ LogNormal(log(X), sigma_m)
+  pop = rlnorm(log(X), sigma_m);
+")
+```
+
+### Specifying `dmeasure`: the Measurement Log-Likelihood
+
+`dmeasure` evaluates the log-probability of the observation given the latent state.
+The variable `lik` must be assigned; setting `give_log = 1` requests the
+log-probability (required by most inference algorithms):
+
+```{r}
+dmeasure_gompertz <- Csnippet("
+  // log p(pop | X, sigma_m)
+  lik = dlnorm(pop, log(X), sigma_m, give_log);
+")
+```
+
+### Assembling the `pomp` Object
+
+All components are combined using the `pomp()` constructor. The `statenames`,
+`paramnames`, and `obsnames` arguments tell the C compiler which variables
+correspond to states, parameters, and observables, respectively:
+
+```{r}
+P <- pomp(
+  data      = parus,       # data frame with columns year and pop
+  times     = "year",      # name of the time column
+  t0        = 1959,        # zero-time: one year before first observation
+
+  # Model components
+  rinit     = rinit_gompertz,
+  rprocess  = rprocess_gompertz,
+  rmeasure  = rmeasure_gompertz,
+  dmeasure  = dmeasure_gompertz,
+
+  # Variable name declarations (required for C snippets)
+  statenames  = c("X"),
+  paramnames  = c("r", "K", "sigma_p", "sigma_m", "X_0"),
+  obsnames    = c("pop"),
+
+  # Store parameter values in the object
+  params = c(r = 4.5, K = 210.0, sigma_p = 0.7, sigma_m = 0.1, X_0 = 150.0)
+)
+
+P
+```
+
+---
+
+## Specifying Parameters
+
+Parameters are stored as a named numeric vector. The names must match the
+`paramnames` declared when building the object:
+
+```{r}
+# The parameters currently stored in the pomp object
+coef(P)
+```
+
+You can update parameters by assignment:
+
+```{r}
+# Modify K without rebuilding the whole object
+coef(P, "K") <- 200.0
+coef(P)
+
+# Reset to our working values
+coef(P) <- c(r = 4.5, K = 210.0, sigma_p = 0.7, sigma_m = 0.1, X_0 = 150.0)
+coef(P)
+```
+
+---
+
+## Simulation
+
+The `simulate()` function runs the full model forward: it calls `rinit` to
+draw the initial state, `rprocess` to advance through time, and `rmeasure` to
+generate observations.
+
+### Running a Single Simulation
+
+```{r}
+set.seed(42)
+
+# By default, simulate returns a single 'pomp' object (format = "pomps")
+Q_single <- simulate(P)
+Q_single
+```
+
+### Running Multiple Simulations
+
+`nsim = 9` produces nine independent replicates. Using `format = "data.frame"`
+returns a tidy data frame suitable for **ggplot2**, with a `.id` column
+identifying each replicate:
+
+```{r}
+set.seed(42)
+
+sims_df <- simulate(P, nsim = 9, format = "data.frame", include.data = FALSE)
+head(sims_df)
+```
+
+The `.id` column is an ordered factor labelling each replicate:
+
+```{r}
+levels(sims_df$.id)
+```
+
+---
+
+## Extracting Model Information
+
+### Parameters
+
+```{r}
+# Parameters from a single simulated pomp object
+Q_list <- simulate(P, nsim = 3, format = "pomps")
+coef(Q_list[[1]])
+```
+
+```{r}
+# Parameters from all replicates at once (returns a matrix)
+coef(Q_list)
+```
+
+### Observations
+
+`obs()` extracts the observation array (rows = variables, columns = times).
+With `format = "data.frame"` it returns a tidy data frame:
+
+```{r}
+# Observation array from the original data object
+obs(P)[, 1:6]  # first 6 time points
+```
+
+```{r}
+# As a data frame
+obs(P, format = "data.frame") |> head()
+```
+
+```{r}
+# Simulated observations from one replicate
+obs(Q_list[[1]])[, 1:6]
+```
+
+### Latent States
+
+`states()` works the same way for the hidden state trajectory:
+
+```{r}
+# State array (rows = state variables, columns = times)
+states(Q_list[[1]])[, 1:6]
+```
+
+```{r}
+# As a tidy data frame
+states(Q_list[[1]], format = "data.frame") |> head()
+```
+
+### Time Information
+
+```{r}
+# Observation times
+time(P)[1:10]
+
+# Zero-time (t0)
+timezero(P)
+
+# Number of observations
+length(time(P))
+```
+
+---
+
+## Plotting Simulations vs. Data
+
+We combine the simulated trajectories with the original data and plot them
+together to check whether the model is consistent with the observations.
+
+```{r}
+#| label: fig-gompertz-sims
+#| fig-cap: "Nine simulated trajectories from the Gompertz model (coloured lines) overlaid on the observed Parus major census data (black points). Both states (X, solid) and observations (pop, dashed) are shown on a square-root scale."
+
+# Simulate including the original data in the output
+set.seed(42)
+sims_with_data <- simulate(
+  P, nsim = 9,
+  format = "data.frame",
+  include.data = TRUE  # adds a '.id = "data"' row group
+)
+
+# Separate data from simulations for layered plotting
+data_rows <- filter(sims_with_data, .id == "data")
+sim_rows  <- filter(sims_with_data, .id != "data")
+
+ggplot() +
+  # Simulated latent states X (solid coloured lines)
+  geom_line(
+    data = sim_rows,
+    aes(x = year, y = X, group = .id, color = .id),
+    alpha = 0.6, linewidth = 0.7
+  ) +
+  # Simulated observations pop (dashed coloured lines)
+  geom_line(
+    data = sim_rows,
+    aes(x = year, y = pop, group = .id, color = .id),
+    linetype = "dashed", alpha = 0.4, linewidth = 0.5
+  ) +
+  # Observed data (black filled circles)
+  geom_point(
+    data = data_rows,
+    aes(x = year, y = pop),
+    size = 2.5, color = "black"
+  ) +
+  scale_y_sqrt() +
+  scale_color_viridis_d(option = "C", end = 0.85) +
+  guides(color = "none") +
+  labs(
+    title = "Gompertz model: simulations vs. data",
+    x = "Year",
+    y = expression(paste("Population (", sqrt(N), " scale)"))
+  ) +
+  theme_bw()
+```
+
+### A Cleaner Comparison Plot
+
+We can also overlay the simulated observations directly on the data points using
+a semi-transparent envelope:
+
+```{r}
+#| label: fig-gompertz-envelope
+#| fig-cap: "Simulated census observations from nine replicates (light blue points) compared to the actual Parus major data (black points)."
+
+ggplot() +
+  # Simulated observed values
+  geom_point(
+    data = sim_rows,
+    aes(x = year, y = pop),
+    color = "steelblue", alpha = 0.4, size = 1.5
+  ) +
+  # Actual data
+  geom_point(
+    data = data_rows,
+    aes(x = year, y = pop),
+    color = "black", size = 3, shape = 21, fill = "white", stroke = 1.2
+  ) +
+  scale_y_sqrt() +
+  labs(
+    title = "Observed vs. simulated census counts",
+    x = "Year",
+    y = expression(paste("Population (", sqrt(N), " scale)"))
+  ) +
+  theme_bw()
+```
+
+---
+
+## Working with pomp Objects Programmatically
+
+### Inspecting the Structure
+
+```{r}
+# Print a summary of the pomp object
+show(P)
+```
+
+```{r}
+# Check which components are defined
+spy(P)
+```
+
+### Modifying a pomp Object
+
+`pomp()` applied to an existing object updates only the components you specify,
+leaving the rest intact:
+
+```{r}
+# Change sigma_p to a smaller value (less process noise)
+P_quiet <- pomp(P, params = replace(coef(P), "sigma_p", 0.2))
+coef(P_quiet, "sigma_p")
+```
+
+```{r}
+# Replace the rmeasure with a different noise level
+P_noisy <- pomp(P, params = replace(coef(P), "sigma_m", 0.5))
+coef(P_noisy, "sigma_m")
+```
+
+### The `as.data.frame` Extractor
+
+For complete access to all stored arrays as a tidy data frame:
+
+```{r}
+# Extract everything (times, states if present, observations)
+as.data.frame(Q_list[[1]]) |> head()
+```
+
+---
+
+## Summary Table: Key Functions
+
+| Function | Purpose |
+|---|---|
+| `pomp(data, times, t0, rinit, rprocess, rmeasure, dmeasure, ...)` | Construct a pomp object |
+| `simulate(P, nsim, format)` | Simulate the model |
+| `coef(P)` | Extract stored parameters |
+| `coef(P) <- v` | Set stored parameters |
+| `obs(P, format)` | Extract observation array |
+| `states(P, format)` | Extract latent state array |
+| `time(P)` | Extract observation times |
+| `timezero(P)` | Extract t₀ |
+| `as.data.frame(P)` | Convert to data frame |
+| `show(P)` | Print a summary |
+| `spy(P)` | Inspect which components are defined |
+| `Csnippet(code)` | Wrap C code as a model component |
+| `discrete_time(fn, delta.t)` | Plugin for discrete-time process |
+| `euler(fn, delta.t)` | Plugin for continuous-time (Euler) process |
+| `logLik(pf)` | Extract log-likelihood from a filter object |
+
+---
+
+## Exercises
+
+1. **Explore the equilibrium**: In the Gompertz model, the deterministic
+   equilibrium is $X^* = K$. Set `sigma_p = 0` (no process noise) by
+   modifying `coef(P)["sigma_p"] <- 0` and simulate from several starting
+   values. Verify that all trajectories converge to $K$.
+
+2. **Effect of the growth rate**: Simulate with $r = 0.5$, $r = 2.0$, and
+   $r = 8.0$ (holding other parameters fixed). How does the strength of
+   density regulation affect the trajectory shape? Use the `params` argument
+   to `simulate()` to pass a named vector.
+
+3. **Large measurement noise**: Set `sigma_m = 1.0` and simulate 9 replicates
+   using `format = "data.frame"`. Plot both `X` (latent state) and `pop`
+   (observations). At what value of `sigma_m` do the observations become
+   essentially uninformative about $X_t$?
+
+4. **Build from a different dataset**: Create a synthetic data frame:
+   ```r
+   df <- data.frame(
+     year = 2000:2020,
+     pop  = as.integer(rlnorm(21, log(100), 0.3))
+   )
+   ```
+   Use `pomp(df, ...)` with the same Gompertz components to build a new model.
+   Do simulations from the fitted object look like your synthetic data?
+
+5. **Accessing the `format = "arrays"` output**: Call
+   `simulate(P, nsim = 5, format = "arrays")`. This returns a named list
+   with elements `$states` and `$obs`. Describe the dimensions of each.
+   How would you convert the `$obs` array to a tidy data frame using base R?
+
+6. **Comparing log-likelihoods**: The `dmeasure` component computes the
+   log probability of each observation. Use
+   `pfilter(P, Np = 1000)` (the particle filter) to estimate the total
+   log-likelihood of the data under the model. Then change `K` to 100 and
+   repeat. Which parameter value gives a higher log-likelihood?
+
+---
+
+## Benchmarks
+
+```{r}
+#| label: benchmarks
+#| message: false
+library(microbenchmark)
+
+theta <- coef(P)
+
+mb <- microbenchmark(
+  simulate = simulate(P, nsim = 1, params = theta),
+  times = 10
+)
+print(mb)
+
+bench_df <- data.frame(
+  operation = "simulate",
+  median_ms = summary(mb)$median,
+  mean_ms = summary(mb)$mean,
+  min_ms = summary(mb)$min,
+  language = "R"
+)
+```
+
+## Julia vs R Comparison
+
+```{r}
+#| label: comparison
+#| message: false
+julia_bench <- tryCatch(
+  read.csv("../results/01_benchmarks.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_bench)) {
+  comparison <- rbind(julia_bench, bench_df)
+  cat("### Timing Comparison\n\n")
+  print(knitr::kable(comparison, digits = 2))
+} else {
+  cat("Julia benchmark results not yet available.\n")
+  cat("Run the Julia vignette first to generate results/01_benchmarks.csv\n")
+}
+```
+
+```{r}
+#| label: numerical-comparison
+#| message: false
+julia_sim <- tryCatch(
+  read.csv("../results/01_simulate_summary.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_sim)) {
+  cat("\n### Simulation Summary Comparison\n\n")
+  cat("Julia simulation means (first 5 years):\n")
+  print(head(julia_sim, 5))
+} else {
+  cat("Julia simulation summary not yet available.\n")
+}
+```

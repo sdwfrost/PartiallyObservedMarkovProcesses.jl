@@ -58,5 +58,45 @@ coef(
     names::Symbol...,
 ) = map(x -> coef(x,names...), object)
 
+"""
+    loglik(object)
+
+Extract the log-likelihood from a fitted object.
+"""
+loglik(object::AbstractPompObject) = begin
+    o = object
+    if hasproperty(o, :logLik)
+        o.logLik
+    else
+        error("object does not have a logLik field.")
+    end
+end
+
+"""
+    traces(object)
+
+Extract the parameter traces from a fitted object as a DataFrame.
+Returns a DataFrame with columns for each parameter and (if available) logLik.
+"""
+traces(object::AbstractPompObject) = begin
+    o = object
+    if !hasproperty(o, :traces) || !hasproperty(o, :param_names)
+        error("object does not have traces.")
+    end
+    tr = o.traces
+    pnames = o.param_names
+    ncols = size(tr, 2)
+    nrows = size(tr, 1)
+    df_data = Dict{Symbol,Vector{Float64}}()
+    df_data[:iteration] = Float64.(0:(nrows-1))
+    for (i, nm) in enumerate(pnames)
+        df_data[nm] = tr[:, i]
+    end
+    if ncols > length(pnames)
+        df_data[:logLik] = tr[:, end]
+    end
+    DataFrame(df_data)
+end
+
 Base.show(io::IO, object::AbstractPompObject) =
     show(io,"<" * string(typeof(object).name.name) * ">")

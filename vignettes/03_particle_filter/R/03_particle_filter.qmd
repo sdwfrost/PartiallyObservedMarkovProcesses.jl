@@ -1,0 +1,586 @@
+---
+title: "Likelihood Estimation via Particle Filtering"
+subtitle: "pomp (R)"
+author: ""
+date: last-modified
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+engine: knitr
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 7,
+  fig.height = 4.5
+)
+```
+
+## Why Do We Need the Likelihood?
+
+Statistical inference for POMP models requires evaluating the
+**likelihood function** $\mathcal{L}(\theta) = p(y_{1:T} \mid \theta)$,
+the probability of the observed data given the parameters.
+The likelihood is central to:
+
+- **Maximum likelihood estimation** (MLE): find $\hat\theta = \arg\max_\theta \mathcal{L}(\theta)$
+- **Bayesian inference**: the likelihood is the key ingredient in Bayes' theorem
+- **Model comparison**: log-likelihoods and information criteria rank competing models
+
+For POMP models the likelihood involves **integrating over all possible hidden state trajectories**:
+
+$$\mathcal{L}(\theta) = \int p(y_1 \mid x_1;\theta)\, p(x_1 \mid x_0;\theta) \cdots p(y_T \mid x_T;\theta)\, p(x_T \mid x_{T-1};\theta)\, dx_{1:T}$$
+
+This integral is intractable in general: there is no closed-form expression.
+The state space may be continuous and high-dimensional, ruling out exact
+enumeration.
+
+The **particle filter** (also known as the sequential Monte Carlo filter or
+bootstrap filter) solves this problem by approximating the integral using a
+population of random samples called **particles**.
+
+---
+
+## The Bootstrap Particle Filter
+
+### Algorithm Overview
+
+The bootstrap particle filter propagates $N_p$ particles $\{x_t^{(j)}\}_{j=1}^{N_p}$
+forward through time, weighting and resampling at each observation.
+
+At each time step $t$:
+
+1. **Propagate**: advance each particle through the process model,
+   $$x_t^{(j)} \sim f_X\!\left(x_t \mid x_{t-1}^{(j)};\,\theta\right)$$
+
+2. **Weight**: compute the likelihood of the observation given each particle,
+   $$w_t^{(j)} = f_Y\!\left(y_t \mid x_t^{(j)};\,\theta\right)$$
+
+3. **Normalize**: compute normalized weights $\tilde{w}_t^{(j)} = w_t^{(j)} / \sum_k w_t^{(k)}$
+
+4. **Estimate** the conditional likelihood at time $t$:
+   $$\hat{p}(y_t \mid y_{1:t-1};\,\theta) = \frac{1}{N_p} \sum_{j=1}^{N_p} w_t^{(j)}$$
+
+5. **Resample**: draw $N_p$ new particles from $\{x_t^{(j)}\}$ with replacement,
+   using probabilities $\{\tilde{w}_t^{(j)}\}$, to avoid particle degeneracy.
+
+### Total Log-Likelihood
+
+The overall log-likelihood estimate is the sum of the log conditional likelihoods:
+
+$$\hat\ell(\theta) = \sum_{t=1}^{T} \log \hat{p}(y_t \mid y_{1:t-1};\,\theta)$$
+
+This estimate is:
+
+- **Unbiased** for $p(y_{1:T} \mid \theta)$ (on the original, not log, scale)
+- **Non-negative** (as a probability estimate)
+- **Consistent**: as $N_p \to \infty$, it converges to the true likelihood
+
+### Effective Sample Size
+
+The **effective sample size** (ESS) at time $t$ measures how well the particle
+population represents the filtering distribution:
+
+$$\mathrm{ESS}_t = \frac{\left(\sum_{j=1}^{N_p} w_t^{(j)}\right)^2}{\sum_{j=1}^{N_p} \left(w_t^{(j)}\right)^2}$$
+
+$\mathrm{ESS}_t$ ranges from 1 (complete weight degeneracy — all weight on one particle)
+to $N_p$ (uniform weights — all particles are equally likely).
+Low ESS at a time point signals that the particles poorly match the data at that time.
+
+---
+
+## Setup
+
+```{r}
+#| label: setup-libs
+#| message: false
+library(pomp)
+library(tidyverse)
+set.seed(2024031500L)
+```
+
+---
+
+## The Gompertz Model and Simulated Data
+
+We use the Gompertz population model throughout this vignette.
+The state process is:
+$$X_t = X_{t-1}^S \, K^{1-S} \, \varepsilon_t, \qquad S = e^{-r},
+  \quad \varepsilon_t \sim \mathrm{LogNormal}(0, \sigma)$$
+
+and the measurement model is:
+$$Y_t \sim \mathrm{LogNormal}(\log X_t,\, \tau)$$
+
+We build the Gompertz model using **pomp**'s built-in `gompertz()` constructor,
+which returns a ready-to-use `pomp` object with pre-specified components.
+
+```{r}
+#| label: build-model
+true_params <- c(r = 4.5, K = 210.0, sigma = 0.7, tau = 0.1, X_0 = 150.0)
+
+# gompertz() accepts parameter values and time range directly
+po <- gompertz(
+  r = 4.5, K = 210, sigma = 0.7, tau = 0.1, X_0 = 150,
+  times = 1:27, t0 = 0
+)
+coef(po)
+```
+
+```{r}
+#| label: simulate-data
+# Simulate a single dataset to use as our "observed" data
+set.seed(2024031500L)
+P_data <- simulate(po, nsim = 1)
+```
+
+```{r}
+#| label: fig-data
+#| fig-cap: "Simulated Gompertz population data used throughout this vignette."
+as.data.frame(P_data) |>
+  ggplot(aes(x = time, y = Y)) +
+  geom_point(size = 2.5) +
+  geom_line(alpha = 0.4) +
+  labs(
+    title = "Simulated Gompertz data",
+    x = "Year",
+    y = "Population"
+  ) +
+  theme_bw()
+```
+
+---
+
+## Running the Particle Filter
+
+The `pfilter()` function runs the bootstrap particle filter. The key argument is
+`Np`, the number of particles. More particles give a more accurate (lower-variance)
+likelihood estimate at higher computational cost.
+
+```{r}
+#| label: run-pfilter
+pf <- pfilter(P_data, Np = 1000)
+pf
+```
+
+### Accessing the Total Log-Likelihood
+
+```{r}
+#| label: loglik
+# Extract the total log-likelihood estimate
+logLik(pf)
+```
+
+### Conditional Log-Likelihoods
+
+The `cond_logLik()` function extracts the log of $\hat{p}(y_t \mid y_{1:t-1};\theta)$
+at each observation time. These sum to the total log-likelihood.
+
+```{r}
+#| label: cond-loglik
+cll <- cond_logLik(pf)
+cat("Number of conditional log-likelihoods:", length(cll), "\n")
+cat("Sum matches total logLik:",
+    round(sum(cll), 6), "≈", round(logLik(pf), 6), "\n")
+```
+
+```{r}
+#| label: fig-cond-loglik
+#| fig-cap: "Conditional log-likelihoods from the particle filter. Time points where the filter has difficulty matching the data show lower (more negative) values."
+data.frame(
+  time = time(P_data),
+  cond_logLik = cond_logLik(pf)
+) |>
+  ggplot(aes(x = time, y = cond_logLik)) +
+  geom_col(fill = "steelblue", alpha = 0.7) +
+  labs(
+    title = "Conditional log-likelihoods over time",
+    x = "Year",
+    y = "Conditional log-likelihood"
+  ) +
+  theme_bw()
+```
+
+### Effective Sample Size
+
+The `eff_sample_size()` function extracts the ESS at each observation time.
+
+```{r}
+#| label: ess
+ess <- eff_sample_size(pf)
+cat("Minimum ESS:", round(min(ess), 1), "\n")
+cat("Mean ESS:   ", round(mean(ess), 1), "\n")
+cat("Maximum ESS:", round(max(ess), 1), "\n")
+```
+
+```{r}
+#| label: fig-ess
+#| fig-cap: "Effective sample size at each observation time. The dashed line marks Np/2 = 500; values well below this indicate particle degeneracy at that time point."
+data.frame(
+  time = time(P_data),
+  ess = eff_sample_size(pf)
+) |>
+  ggplot(aes(x = time, y = ess)) +
+  geom_line(linewidth = 1.5, color = "darkorange") +
+  geom_hline(yintercept = 500, linetype = "dashed", color = "gray40") +
+  annotate("text", x = max(time(P_data)), y = 520,
+           label = "Np/2", hjust = 1, color = "gray40", size = 3.5) +
+  labs(
+    title = "ESS over time (Np = 1000)",
+    x = "Year",
+    y = "Effective sample size"
+  ) +
+  theme_bw()
+```
+
+---
+
+## Monte Carlo Variability: Repeated Particle Filter Runs
+
+Because the particle filter is a stochastic algorithm, each run produces a
+**different** log-likelihood estimate for the same parameter values. The
+variance of these estimates decreases as $N_p$ increases.
+
+```{r}
+#| label: repeated-pfilter
+# Run the particle filter 10 times at the same parameters
+n_reps <- 10
+lls <- replicate(n_reps, logLik(pfilter(P_data, Np = 1000)))
+
+cat("Log-likelihood estimates from", n_reps, "runs (Np=1000):\n")
+print(round(lls, 3))
+cat("\nMean:", round(mean(lls), 3), "\n")
+cat("SD:  ", round(sd(lls), 3), "\n")
+```
+
+### The Log-Mean-Exp Estimator
+
+The particle filter is unbiased for $p(y_{1:T} \mid \theta)$ but biased for
+$\log p(y_{1:T} \mid \theta)$ due to Jensen's inequality:
+$$\mathbb{E}[\hat\ell(\theta)] \leq \ell(\theta)$$
+
+To obtain a better estimate of the log-likelihood from multiple particle filter
+runs, we use the **log-mean-exp** formula:
+
+$$\hat\ell_{\mathrm{lme}} = \log \left( \frac{1}{R} \sum_{r=1}^R e^{\hat\ell_r} \right)
+  = \max_r \hat\ell_r + \log\left( \frac{1}{R} \sum_{r=1}^R e^{\hat\ell_r - \max_r \hat\ell_r} \right)$$
+
+The second form is numerically stable: it subtracts the maximum before
+exponentiating, avoiding overflow or underflow.
+The **pomp** package provides `logmeanexp()`:
+
+```{r}
+#| label: logmeanexp
+# logmeanexp() from the pomp package; se=TRUE also returns the standard error
+ll_lme <- logmeanexp(lls, se = TRUE)
+cat("Log-mean-exp estimate from", n_reps, "runs:\n")
+print(ll_lme)
+cat("\nNaive mean of log-likelihoods:", round(mean(lls), 3), "\n")
+cat("Difference (bias of naive mean):",
+    round(mean(lls) - ll_lme["est"], 4), "\n")
+```
+
+The log-mean-exp is always at least as large as the naive mean (by Jensen's
+inequality). The difference is the downward bias of averaging on the log scale.
+
+### Variability as a Function of $N_p$
+
+```{r}
+#| label: np-variability
+Np_values <- c(100, 300, 1000, 3000)
+n_reps_np <- 20
+
+results_np <- lapply(Np_values, function(Np) {
+  lls_i <- replicate(n_reps_np, logLik(pfilter(P_data, Np = Np)))
+  data.frame(
+    Np   = Np,
+    mean = mean(lls_i),
+    sd   = sd(lls_i),
+    lme  = logmeanexp(lls_i)
+  )
+})
+df_np <- do.call(rbind, results_np)
+print(df_np)
+```
+
+```{r}
+#| label: fig-np-sd
+#| fig-cap: "Standard deviation of the log-likelihood estimate as a function of particle count. The SD decreases approximately as 1/√Np."
+# Reference 1/sqrt(Np) curve anchored at the first data point
+ref_df <- data.frame(
+  Np = 10^seq(log10(80), log10(4000), length.out = 100)
+) |>
+  mutate(ref_sd = df_np$sd[1] * sqrt(df_np$Np[1]) / sqrt(Np))
+
+ggplot(df_np, aes(x = Np, y = sd)) +
+  geom_point(size = 3, color = "steelblue") +
+  geom_line(data = ref_df, aes(x = Np, y = ref_sd),
+            linetype = "dashed", color = "gray40") +
+  annotate("text", x = 3000, y = ref_df$ref_sd[nrow(ref_df)] * 1.3,
+           label = "1/√Np", color = "gray40", size = 3.5) +
+  scale_x_log10() +
+  labs(
+    title = "Particle filter variance vs. Np",
+    x = "Number of particles (log scale)",
+    y = "SD of log-likelihood"
+  ) +
+  theme_bw()
+```
+
+As $N_p$ increases, the standard deviation of the log-likelihood estimate
+decreases roughly as $1/\sqrt{N_p}$.
+Doubling the particle count reduces the SD by a factor of $\approx \sqrt{2} \approx 1.41$.
+
+---
+
+## Likelihood Slices
+
+A **likelihood slice** evaluates the log-likelihood on a grid of values for one
+parameter, while holding all other parameters fixed at their true values.
+This reveals the shape of the likelihood surface along that parameter direction.
+
+### Slice over the Growth Rate $r$
+
+```{r}
+#| label: r-slice
+r_grid <- seq(0.5, 10.0, length.out = 40)
+n_reps_slice <- 5  # repeat each to reduce noise
+
+ll_r <- sapply(r_grid, function(r_val) {
+  params_i <- replace(coef(P_data), "r", r_val)
+  lls_val <- replicate(n_reps_slice, logLik(pfilter(P_data, Np = 1000, params = params_i)))
+  logmeanexp(lls_val)
+})
+
+cat("Top 3 r values by log-likelihood:\n")
+top_idx <- order(ll_r, decreasing = TRUE)[1:3]
+for (i in top_idx) {
+  cat("  r =", round(r_grid[i], 2),
+      " logLik =", round(ll_r[i], 2), "\n")
+}
+```
+
+```{r}
+#| label: fig-r-slice
+#| fig-cap: "Likelihood slice over the growth rate r. The vertical dashed line marks the true value r = 4.5. The curve is the log-mean-exp over 5 repeated particle filter runs at each grid point."
+data.frame(r = r_grid, logLik = ll_r) |>
+  ggplot(aes(x = r, y = logLik)) +
+  geom_line(linewidth = 1.5, color = "steelblue") +
+  geom_vline(xintercept = coef(P_data)["r"],
+             linetype = "dashed", color = "firebrick") +
+  annotate("text", x = coef(P_data)["r"] + 0.3,
+           y = max(ll_r, na.rm = TRUE),
+           label = paste0("true r = ", coef(P_data)["r"]),
+           color = "firebrick", hjust = 0, size = 3.5) +
+  labs(
+    title = "Likelihood slice: varying r",
+    x = "Growth rate r",
+    y = "Log-likelihood"
+  ) +
+  theme_bw()
+```
+
+### Slice over the Carrying Capacity $K$
+
+```{r}
+#| label: K-slice
+K_grid <- seq(100, 400, length.out = 40)
+
+ll_K <- sapply(K_grid, function(K_val) {
+  params_i <- replace(coef(P_data), "K", K_val)
+  lls_val <- replicate(n_reps_slice, logLik(pfilter(P_data, Np = 1000, params = params_i)))
+  logmeanexp(lls_val)
+})
+```
+
+```{r}
+#| label: fig-K-slice
+#| fig-cap: "Likelihood slice over the carrying capacity K. The vertical dashed line marks the true value K = 210."
+data.frame(K = K_grid, logLik = ll_K) |>
+  ggplot(aes(x = K, y = logLik)) +
+  geom_line(linewidth = 1.5, color = "darkorange") +
+  geom_vline(xintercept = coef(P_data)["K"],
+             linetype = "dashed", color = "firebrick") +
+  annotate("text", x = coef(P_data)["K"] + 10,
+           y = max(ll_K, na.rm = TRUE),
+           label = paste0("true K = ", coef(P_data)["K"]),
+           color = "firebrick", hjust = 0, size = 3.5) +
+  labs(
+    title = "Likelihood slice: varying K",
+    x = "Carrying capacity K",
+    y = "Log-likelihood"
+  ) +
+  theme_bw()
+```
+
+### Effect of $N_p$ on Slice Quality
+
+More particles produce smoother, more reliable likelihood slices.
+Here we compare slices computed with few vs. many particles:
+
+```{r}
+#| label: fig-r-slice-np
+#| fig-cap: "Likelihood slice over r computed with different numbers of particles. More particles produce a smoother curve with less Monte Carlo noise."
+r_grid_cmp <- seq(0.5, 10.0, length.out = 30)
+
+ll_r_small <- sapply(r_grid_cmp, function(r_val) {
+  params_i <- replace(coef(P_data), "r", r_val)
+  logLik(pfilter(P_data, Np = 100, params = params_i))
+})
+
+ll_r_large <- sapply(r_grid_cmp, function(r_val) {
+  params_i <- replace(coef(P_data), "r", r_val)
+  logLik(pfilter(P_data, Np = 2000, params = params_i))
+})
+
+bind_rows(
+  data.frame(r = r_grid_cmp, logLik = ll_r_small, Np = "Np = 100"),
+  data.frame(r = r_grid_cmp, logLik = ll_r_large, Np = "Np = 2000")
+) |>
+  ggplot(aes(x = r, y = logLik, color = Np, linewidth = Np)) +
+  geom_line() +
+  geom_vline(xintercept = coef(P_data)["r"],
+             linetype = "dashed", color = "firebrick") +
+  scale_color_manual(values = c("Np = 100" = "lightblue", "Np = 2000" = "navy")) +
+  scale_linewidth_manual(values = c("Np = 100" = 0.8, "Np = 2000" = 1.8)) +
+  labs(
+    title = "Likelihood slice: effect of Np",
+    x = "Growth rate r",
+    y = "Log-likelihood",
+    color = NULL,
+    linewidth = NULL
+  ) +
+  theme_bw() +
+  theme(legend.position = "top")
+```
+
+With too few particles the likelihood surface is obscured by Monte Carlo noise.
+As $N_p$ increases the signal (likelihood shape) emerges clearly from the noise.
+
+---
+
+## Summary Table: Key `pfilter` Functions and Accessors
+
+| Function / Accessor | Description |
+|---|---|
+| `pfilter(po, Np)` | Run the bootstrap particle filter |
+| `logLik(pf)` | Total log-likelihood estimate |
+| `cond_logLik(pf)` | Vector of conditional log-likelihoods |
+| `eff_sample_size(pf)` | Vector of effective sample sizes |
+| `logmeanexp(lls)` | Log of mean of exponentiated values (numerically stable) |
+| `logmeanexp(lls, se=TRUE)` | Also returns the Monte Carlo standard error |
+| `coef(pf)` | Parameters used in the particle filter run |
+| `time(pf)` | Observation times |
+
+---
+
+## Exercises
+
+1. **Single run variability**: Run `pfilter` 50 times at the true parameters
+   with `Np = 500`. Plot a histogram of the 50 log-likelihood estimates.
+   Is the distribution approximately normal? Compute `logmeanexp()` and
+   compare it to the sample mean.
+
+2. **ESS and data fit**: Identify the time points with the lowest ESS.
+   Plot the simulated data and mark those time points (e.g., with a different
+   color or symbol). Do they correspond to unusual observations (e.g., large
+   deviations from the model trajectory)?
+
+3. **Wrong parameters**: Run `pfilter` with `K = 100` and `K = 500`
+   (holding all other parameters at their true values). How do the
+   log-likelihoods compare to the true-parameter run? Which value of
+   $K$ gives a higher likelihood?
+
+4. **Particle count scaling**: Run the particle filter with
+   `Np` in `c(50, 200, 1000, 5000)`, using 20 replicates at each.
+   Verify that the variance in log-likelihood scales as $1 / N_p$
+   (i.e., SD $\propto 1/\sqrt{N_p}$) by plotting SD vs. $N_p$
+   on a log-log scale and checking the slope.
+
+5. **Two-dimensional slice**: Compute a $15 \times 15$ grid of log-likelihood
+   values over `(r, K)` space (with other parameters fixed at their true
+   values). Use `image()` or `ggplot2`'s `geom_tile()` to visualize the
+   surface. Where is the maximum?
+
+6. **Conditional log-likelihood anomalies**: Which observation time has the
+   most negative `cond_logLik`? Examine the data at that time point.
+   Does the model have difficulty explaining that observation?
+
+7. **`logmeanexp` convergence**: Show numerically that as the number of
+   particle filter replicates $R \to \infty$, the `logmeanexp` estimator
+   stabilizes. Run $R = 1, 2, 5, 10, 50, 200$ replicates with `Np = 500`
+   and plot the `logmeanexp` estimate as a function of $R$.
+
+---
+
+## Benchmarks
+
+```{r}
+#| label: benchmarks
+#| message: false
+library(microbenchmark)
+
+mb <- microbenchmark(
+  pfilter_100  = pfilter(P_data, Np = 100),
+  pfilter_1000 = pfilter(P_data, Np = 1000),
+  times = 5
+)
+print(mb)
+
+bench_df <- data.frame(
+  operation = c("pfilter (Np=100)", "pfilter (Np=1000)"),
+  median_ms = summary(mb)$median,
+  mean_ms = summary(mb)$mean,
+  min_ms = summary(mb)$min,
+  language = c("R", "R")
+)
+```
+
+## Julia vs R Comparison
+
+```{r}
+#| label: comparison
+#| message: false
+julia_bench <- tryCatch(
+  read.csv("../results/03_benchmarks.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_bench)) {
+  comparison <- rbind(julia_bench, bench_df)
+  cat("### Timing Comparison\n\n")
+  print(knitr::kable(comparison, digits = 2))
+} else {
+  cat("Julia benchmark results not yet available.\n")
+  cat("Run the Julia vignette first to generate results/03_benchmarks.csv\n")
+}
+```
+
+```{r}
+#| label: loglik-comparison
+#| message: false
+julia_ll <- tryCatch(
+  read.csv("../results/03_loglik.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_ll)) {
+  cat("\n### Log-likelihood Comparison\n\n")
+  cat("Julia log-likelihood estimates:\n")
+  print(julia_ll)
+  cat("\nR log-likelihood estimates:\n")
+  print(df_np)
+} else {
+  cat("Julia log-likelihood results not yet available.\n")
+}
+```

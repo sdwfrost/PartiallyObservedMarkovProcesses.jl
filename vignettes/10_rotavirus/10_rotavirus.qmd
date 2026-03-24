@@ -1,0 +1,472 @@
+---
+title: "Case Study: Rotavirus in Germany"
+subtitle: "Using PartiallyObservedMarkovProcesses.jl"
+author: ""
+date: ""
+engine: julia
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+## Introduction
+
+Rotavirus is a leading cause of severe gastroenteritis in young children worldwide. In Germany, rotavirus surveillance data show strong **seasonal forcing** with annual winter peaks, a pattern driven by environmental factors and host behavior.
+
+This case study demonstrates fitting a complex epidemic model to real-world surveillance data using **iterated filtering** (MIF2). The material is adapted from the book chapter *"Iterated filtering methods for Markov process epidemic models"* by Theresa Stocks (Handbook of Infectious Disease Data Analysis, Chapman & Hall/CRC).
+
+We will cover:
+
+1. Building an **SIRS model** with seasonal forcing, extra-demographic stochasticity (gamma white noise), and negative binomial observations.
+2. Fitting the model using **MIF2** with a global search from random starting points.
+3. Assessing model fit with **simulation envelopes** at the MLE.
+
+## Data
+
+We use 416 weeks (approximately 8 years) of simulated rotavirus surveillance data for German children aged 0--4 years.
+
+```{julia}
+#| output: false
+using PartiallyObservedMarkovProcesses
+using Distributions
+using DataFrames
+using CSV
+using Random
+using Statistics
+using TidierPlots
+
+Random.seed!(594709947)
+```
+
+```{julia}
+dat = CSV.read("data/rota_study.csv", DataFrame)
+first(dat, 10)
+```
+
+```{julia}
+ggplot(dat, aes(x = :time, y = :cases1)) +
+    geom_line(color = :steelblue) +
+    labs(
+        x = "Time (weeks)",
+        y = "Weekly new cases",
+        title = "Rotavirus in German Children (0-4 years)"
+    ) +
+    theme_minimal()
+```
+
+The data show clear **annual seasonality** with winter peaks reaching 30,000--60,000 cases per week and summer troughs near 1,000.
+
+## Model
+
+### SIRS with Seasonal Forcing
+
+We use a stochastic SIRS model that includes:
+
+- **Seasonal cosine forcing** on the transmission rate:
+$$\beta(t) = \beta_1 \left(1 + \beta_{11} \cos\!\left(\frac{2\pi}{52} t + \varphi\right)\right)$$
+- **Gamma white noise** on the force of infection for extra-demographic stochasticity:
+$$dW \sim \text{Gamma}(dt/\sigma^2,\ \sigma^2)$$
+- **Demographic turnover**: Poisson births at rate $\mu N$, deaths from each compartment at rate $\mu$.
+- **Waning immunity**: $R \to S$ at rate $\omega$.
+- **Accumulator variable** $H$ for new infections per observation interval.
+
+The state vector is $(S, I, R, H)$.
+
+### Fixed Parameters
+
+```{julia}
+N_pop = 82372825 * (5 / 78.9)  # German children 0-4
+gamma_fixed = 1.0               # Recovery rate (1/week)
+mu_fixed = 1.0 / (5 * 52)       # Birth/death rate
+omega_fixed = 1.0 / (1 * 52)    # Waning immunity rate
+
+println("Population (children 0-4): N = ", round(Int, N_pop))
+```
+
+### Stochastic Process
+
+```{julia}
+#| output: false
+rota_step = function (; t, S, I, R, H, beta1, beta11, phi, sigma,
+                        gamma, mu, N, omega, dt, _...)
+    β1 = Float64(beta1)
+    β11 = Float64(beta11)
+    ϕ = Float64(phi)
+    σ = Float64(sigma)
+    γ = Float64(gamma)
+    μ = Float64(mu)
+    Nf = Float64(N)
+    ω = Float64(omega)
+
+    # Extra-demographic stochasticity via gamma white noise
+    dW = σ > 0 ? rand(Gamma(dt / σ^2, σ^2)) : dt
+
+    # Seasonal transmission rate
+    Beta1 = β1 * (1.0 + β11 * cos(2π / 52.0 * t + ϕ))
+
+    # Rates
+    rate_birth = μ * Nf
+    rate_infection = Beta1 * I / Nf * dW / dt
+    rate_S_death = μ
+    rate_recovery = γ
+    rate_I_death = μ
+    rate_waning = ω
+    rate_R_death = μ
+
+    # Poisson births
+    births = rand(Poisson(max(rate_birth * dt, 0.0)))
+
+    # Euler-multinomial transitions for S (infection + death)
+    prob_S = 1.0 - exp(-(rate_infection + rate_S_death) * dt)
+    trans_S = rand(Binomial(max(S, 0), min(prob_S, 1.0)))
+    frac_inf = rate_infection / (rate_infection + rate_S_death + 1e-10)
+    dN_SI = rand(Binomial(trans_S, min(frac_inf, 1.0)))
+    dN_Sd = trans_S - dN_SI
+
+    # Euler-multinomial transitions for I (recovery + death)
+    prob_I = 1.0 - exp(-(rate_recovery + rate_I_death) * dt)
+    trans_I = rand(Binomial(max(I, 0), min(prob_I, 1.0)))
+    frac_rec = rate_recovery / (rate_recovery + rate_I_death + 1e-10)
+    dN_IR = rand(Binomial(trans_I, min(frac_rec, 1.0)))
+    dN_Id = trans_I - dN_IR
+
+    # Euler-multinomial transitions for R (waning + death)
+    prob_R = 1.0 - exp(-(rate_waning + rate_R_death) * dt)
+    trans_R = rand(Binomial(max(R, 0), min(prob_R, 1.0)))
+    frac_wan = rate_waning / (rate_waning + rate_R_death + 1e-10)
+    dN_RS = rand(Binomial(trans_R, min(frac_wan, 1.0)))
+    dN_Rd = trans_R - dN_RS
+
+    (
+        S = max(S + births - dN_SI - dN_Sd + dN_RS, 0),
+        I = max(I + dN_SI - dN_IR - dN_Id, 0),
+        R = max(R + dN_IR - dN_Rd - dN_RS, 0),
+        H = H + dN_SI,
+    )
+end
+```
+
+### Initial Conditions
+
+We use **equilibrium-based** initial conditions derived from the mean data:
+
+```{julia}
+#| output: false
+rota_rinit = function (; y, gamma, mu, N, omega, _...)
+    γ = Float64(gamma)
+    μ = Float64(mu)
+    Nf = Float64(N)
+    ω = Float64(omega)
+    yf = Float64(y)
+
+    I0 = round(Int, yf / (γ + μ))
+    S0 = round(Int, (μ * Nf - (γ + μ) * I0 + ω * (Nf - I0)) / (μ + ω))
+    R0 = round(Int, Nf - S0 - I0)
+
+    (S = max(S0, 0), I = max(I0, 0), R = max(R0, 0), H = 0)
+end
+```
+
+### Measurement Model
+
+Observed cases follow a **negative binomial** distribution with overdispersion parameter `od`:
+
+```{julia}
+#| output: false
+rota_rmeasure = function (; H, od, _...)
+    odf = Float64(od)
+    r = 1.0 / odf
+    mu = max(Float64(H), 0.0)
+    if mu > 0
+        (cases1 = Float64(rand(NegativeBinomial(r, r / (r + mu)))),)
+    else
+        (cases1 = 0.0,)
+    end
+end
+
+rota_logdmeasure = function (; cases1, H, od, _...)
+    if ismissing(cases1)
+        return 0.0
+    end
+    odf = Float64(od)
+    r = 1.0 / odf
+    mu = max(Float64(H), 0.0)
+    if mu > 0
+        logpdf(NegativeBinomial(r, r / (r + mu)), round(Int, cases1))
+    else
+        cases1 == 0 ? 0.0 : -Inf
+    end
+end
+```
+
+### POMP Object
+
+We prepend a `missing` observation at $t=0$ and set a 6-year burn-in (`t0 = -311`):
+
+```{julia}
+first_data = dat.cases1[1]
+
+# Build observation data with missing at t=0
+obs_times = vcat(0.0, Float64.(dat.time))
+obs_data = vcat(
+    [(cases1 = missing,)],
+    [(cases1 = Float64(c),) for c in dat.cases1]
+)
+
+pt = parameter_trans(log = (:beta1, :od, :sigma), logit = (:beta11,))
+
+rota = pomp(
+    obs_data;
+    t0       = 1.0 - 6 * 52,  # 6-year burn-in
+    times    = obs_times,
+    params   = (
+        beta1 = 1.0967, beta11 = 0.15, phi = 0.1,
+        gamma = gamma_fixed, mu = mu_fixed, N = N_pop,
+        omega = omega_fixed, y = first_data, od = 0.1, sigma = 0.08,
+    ),
+    accumvars = (H = 0,),
+    rinit       = rota_rinit,
+    rprocess    = euler(rota_step; dt = 1/20),
+    rmeasure    = rota_rmeasure,
+    logdmeasure = rota_logdmeasure,
+    partrans    = pt,
+)
+
+println("Rotavirus model: ", length(times(rota)), " time points")
+println("t0 = ", rota.t0, ", first obs time = ", times(rota)[1])
+```
+
+### Quick Simulation Check
+
+```{julia}
+#| output: false
+sim1 = simulate(rota; nsim = 1)
+sim_df = melt(sim1[1])
+sim_plot = filter(row -> row.time > 0, sim_df);
+```
+
+```{julia}
+ggplot() +
+    geom_line(sim_plot, aes(x = :time, y = :cases1), color = :steelblue, alpha = 0.7) +
+    geom_line(dat, aes(x = :time, y = :cases1), color = :red, linewidth = 0.5) +
+    labs(
+        x = "Time (weeks)",
+        y = "Weekly new cases",
+        title = "Single Simulation (blue) vs. Data (red)"
+    ) +
+    theme_minimal()
+```
+
+## MIF2 Global Search
+
+### Quick MIF2 Demo
+
+We run a single short MIF2 search to demonstrate the interface:
+
+```{julia}
+mif_demo = mif2(
+    rota;
+    Np = 200,
+    Nmif = 10,
+    params = (
+        beta1 = 1.0, beta11 = 0.15, phi = 0.1,
+        gamma = gamma_fixed, mu = mu_fixed, N = N_pop,
+        omega = omega_fixed, y = first_data, od = 0.1, sigma = 0.08,
+    ),
+    rw_sd = (beta1 = 0.01, beta11 = 0.01, phi = 0.01, od = 0.01, sigma = 0.01),
+    cooling_fraction = 0.5,
+)
+
+println("Demo final loglik = ", round(loglik(mif_demo), digits = 1))
+```
+
+### Pre-computed Global Search
+
+The full global search used 20 independent starts with $N_p = 5000$ particles and 200 MIF2 iterations. We load the pre-computed convergence traces:
+
+```{julia}
+traces = CSV.read("data/rota_mif_traces.csv", DataFrame; missingstring="NA")
+println("Traces: ", nrow(traces), " rows, ", length(unique(traces.start)), " starts")
+```
+
+```{julia}
+#| output: false
+trace_vars = [:loglik, :beta1, :beta11, :phi, :od, :sigma]
+
+traces_filt = filter(row -> row.iteration > 0 && !ismissing(row.loglik), traces)
+
+traces_long = vcat(
+    [DataFrame(
+        iteration = traces_filt.iteration,
+        start = string.(traces_filt.start),
+        value = Float64.(traces_filt[!, col]),
+        variable = fill(string(col), nrow(traces_filt))
+    ) for col in trace_vars]...
+);
+```
+
+```{julia}
+ggplot(traces_long, aes(x = :iteration, y = :value, color = :start, group = :start)) +
+    geom_line(alpha = 0.5) +
+    facet_wrap(:variable, scales = :free_y, ncol = 2) +
+    labs(x = "MIF2 Iteration", y = "") +
+    theme_minimal()
+```
+
+The parameters converge to a consistent region across all 20 starts.
+
+### Likelihood Evaluation
+
+```{julia}
+mle_results = CSV.read("data/rota_mle.csv", DataFrame)
+sort!(mle_results, :logLik, rev = true);
+select(mle_results, :logLik, :logLik_se, :beta1, :beta11, :phi, :od, :sigma) |>
+    df -> first(df, 10)
+```
+
+```{julia}
+best = mle_results[argmax(mle_results.logLik), :]
+println("MLE: beta1=$(round(best.beta1, digits=4)), beta11=$(round(best.beta11, digits=4)), ",
+    "phi=$(round(best.phi, digits=4)), od=$(round(best.od, digits=4)), sigma=$(round(best.sigma, digits=4))")
+println("logLik = $(round(best.logLik, digits=2)) (SE = $(round(best.logLik_se, digits=4)))")
+```
+
+For comparison, the true parameters used to generate the data were:
+$\beta_1 = 1.0967$, $\beta_{11} = 0.15$, $\varphi = 0.1$, $\text{od} = 0.1$, $\sigma = 0.08$.
+
+## Simulations at the MLE
+
+To assess model fit, we simulate 100 trajectories at the MLE and compare prediction intervals to the observed data:
+
+```{julia}
+#| output: false
+mle_params = (
+    beta1 = best.beta1, beta11 = best.beta11, phi = best.phi,
+    gamma = gamma_fixed, mu = mu_fixed, N = N_pop,
+    omega = omega_fixed, y = first_data, od = best.od, sigma = best.sigma,
+)
+
+sims = simulate(rota; nsim = 100, params = mle_params);
+```
+
+```{julia}
+#| output: false
+# Collect all simulated cases1 into a matrix for quantile computation
+sim_times = times(rota)
+n_times = length(sim_times)
+sim_matrix = zeros(100, n_times)
+
+for i in 1:100
+    df_i = melt(sims[i])
+    sim_matrix[i, :] = df_i.cases1
+end
+
+# Compute quantiles (excluding t=0)
+time_idx = findall(sim_times .> 0)
+sim_q = DataFrame(
+    time = sim_times[time_idx],
+    lower = [quantile(filter(!ismissing, sim_matrix[:, j]), 0.025) for j in time_idx],
+    median = [quantile(filter(!ismissing, sim_matrix[:, j]), 0.5) for j in time_idx],
+    upper = [quantile(filter(!ismissing, sim_matrix[:, j]), 0.975) for j in time_idx],
+);
+```
+
+```{julia}
+ggplot() +
+    geom_ribbon(sim_q, aes(x = :time, ymin = :lower, ymax = :upper),
+        fill = :steelblue, alpha = 0.3) +
+    geom_line(sim_q, aes(x = :time, y = :median),
+        color = :steelblue, linewidth = 0.5) +
+    geom_line(dat, aes(x = :time, y = :cases1),
+        color = :black, linewidth = 0.4) +
+    labs(
+        x = "Time (weeks)",
+        y = "Weekly new cases",
+        title = "Simulations at MLE: 95% PI (blue) vs. Data (black)"
+    ) +
+    theme_minimal()
+```
+
+The 95% prediction interval from the model captures the observed seasonal dynamics well, including the amplitude of the peaks and the inter-annual variability.
+
+## Summary
+
+| Function / Component | Description |
+|---|---|
+| `pomp()` | Construct a PompObject from data and model components |
+| `euler()` | Euler method process plugin with specified time step |
+| `Gamma` | Gamma white noise for extra-demographic stochasticity |
+| `Binomial` | Euler-multinomial transitions via binomial draws |
+| `NegativeBinomial` | Negative binomial measurement model |
+| `mif2()` | Iterated filtering (IF2) for maximum likelihood |
+| `pfilter()` | Particle filter for likelihood evaluation |
+| `simulate()` | Forward stochastic simulation |
+| `melt()` | Convert PompObject to DataFrame |
+
+## Exercises
+
+**Exercise 1 (Particle filter).**
+Use `pfilter()` to evaluate the log-likelihood at the MLE with $N_p = 5000$ particles. Repeat 10 times and compute the log-mean-exp estimate. Compare with the value from the MIF2 evaluation table.
+
+**Exercise 2 (Waning immunity).**
+The model assumes an average duration of immunity of 1 year ($\omega = 1/52$). Investigate how this assumption affects the results. Try $\omega = 1/26$ (6 months) and $\omega = 1/104$ (2 years). How does the log-likelihood change?
+
+**Exercise 3 (Poisson measurement).**
+Replace the negative binomial measurement model with Poisson by setting `od` very small. How does the log-likelihood change? Is the data consistent with Poisson variability?
+
+**Exercise 4 (Longer burn-in).**
+The model uses a 6-year burn-in (`t0 = 1 - 6*52`). Try `t0 = 1 - 3*52` (3 years) and `t0 = 1 - 10*52` (10 years). Are the results sensitive to this choice?
+
+**Exercise 5 (Profile likelihood).**
+Construct a profile likelihood for the seasonal amplitude parameter $\beta_{11}$. Fix $\beta_{11}$ on a grid from 0.05 to 0.3 and optimize over the remaining parameters. Use the MCAP method from vignette 09 to compute the confidence interval.
+
+---
+
+## Benchmarks
+
+```{julia}
+#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+b_sim = @benchmark simulate($rota; nsim=1, params=$mle_params) samples=10 evals=1
+b_pf = @benchmark pfilter($rota; Np=1000, params=$mle_params) samples=5 evals=1
+
+bench_df = DataFrame(
+    operation = ["simulate", "pfilter (Np=1000)"],
+    median_ms = [median(b_sim).time / 1e6, median(b_pf).time / 1e6],
+    mean_ms = [mean(b_sim).time / 1e6, mean(b_pf).time / 1e6],
+    min_ms = [minimum(b_sim).time / 1e6, minimum(b_pf).time / 1e6],
+    language = ["Julia", "Julia"]
+)
+CSV.write("results/10_benchmarks.csv", bench_df)
+```
+
+```{julia}
+#| label: save-results
+#| output: false
+# Save log-likelihood and MLE for cross-language comparison
+pf_result = pfilter(rota; Np=1000, params=mle_params)
+loglik_df = DataFrame(
+    Np = [1000],
+    loglik = [loglik(pf_result)],
+    language = ["Julia"]
+)
+CSV.write("results/10_loglik.csv", loglik_df)
+
+rota_mle_df = DataFrame(
+    parameter = collect(keys(mle_params)),
+    value = collect(values(mle_params)),
+    language = fill("Julia", length(mle_params))
+)
+CSV.write("results/10_mle.csv", rota_mle_df)
+```

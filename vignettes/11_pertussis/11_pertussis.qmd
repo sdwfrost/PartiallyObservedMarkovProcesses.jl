@@ -1,0 +1,735 @@
+---
+title: "Case Study: Pertussis in Massachusetts"
+subtitle: "Using PartiallyObservedMarkovProcesses.jl"
+author: ""
+date: ""
+engine: julia
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+## Introduction
+
+Pertussis (whooping cough) exhibited a dramatic resurgence in Massachusetts and other US states following the introduction of acellular pertussis (aP) vaccines in the mid-1990s. Domenech de Cellès et al. (2018, *Science Translational Medicine*) investigated this "honeymoon period" hypothesis using an age-structured transmission model fitted to 16 years of monthly case reports.
+
+This case study demonstrates:
+
+1. Building a complex **age-structured VSEIR2 model** with 17 age groups (170 state variables) using pure Julia functions.
+2. Incorporating **vaccination dynamics** (primary course + preschool booster) with a wP-to-aP switch.
+3. **Trajectory matching** (deterministic MLE) for rapid parameter estimation.
+4. **MIF2** (stochastic MLE) for full likelihood-based inference.
+5. **Model comparison** across 4 competing hypotheses for vaccine immunity loss.
+
+## Data
+
+```{julia}
+#| output: false
+using PartiallyObservedMarkovProcesses
+using Distributions
+using DataFrames
+using CSV
+using Random
+using Statistics
+using TidierPlots
+using Interpolations
+
+Random.seed!(594709947)
+```
+
+We use 192 monthly observations of pertussis cases in Massachusetts from 1990 to 2005, aggregated into 7 age groups.
+
+```{julia}
+dat = CSV.read("data/pertussis_data.csv", DataFrame)
+first(dat, 10)
+```
+
+```{julia}
+#| fig-format: png
+dat.total = dat.age_0_1 .+ dat.age_1_5 .+ dat.age_5_10 .+ dat.age_10_15 .+
+            dat.age_15_20 .+ dat.age_20_40 .+ dat.age_40p
+
+ggplot(dat, aes(x = :time, y = :total)) +
+    geom_line(color = :steelblue) +
+    labs(x = "Year", y = "Monthly cases (all ages)",
+         title = "Pertussis in Massachusetts, 1990-2005") +
+    theme_minimal()
+```
+
+```{julia}
+#| output: false
+dat_long = vcat(
+    [DataFrame(time = dat.time, cases = dat[!, col],
+               age_group = fill(lab, nrow(dat)))
+     for (col, lab) in zip(
+         [:age_0_1, :age_1_5, :age_5_10, :age_10_15, :age_15_20, :age_20_40, :age_40p],
+         ["[0,1)", "[1,5)", "[5,10)", "[10,15)", "[15,20)", "[20,40)", "40+"]
+     )]...
+);
+```
+
+```{julia}
+#| fig-format: png
+ggplot(dat_long, aes(x = :time, y = :cases)) +
+    geom_line(color = :steelblue) +
+    facet_wrap(:age_group, scales = :free_y, ncol = 2) +
+    labs(x = "Year", y = "Monthly cases") +
+    theme_minimal()
+```
+
+The data show a characteristic shift in age distribution over time, with increasing case counts in adolescents and adults---consistent with waning vaccine-derived immunity.
+
+## Model
+
+### Compartmental Structure
+
+The model tracks 10 compartments per age group:
+
+- **V**: Vaccinated (immune via vaccination)
+- **S1**: Primary susceptible (never infected)
+- **E1**: Primary exposed (latent, first infection)
+- **I1**: Primary infected (infectious, first infection)
+- **S2**: Secondary susceptible (previously infected or waned)
+- **E2**: Secondary exposed (latent, repeat infection)
+- **I2**: Secondary infected (infectious, repeat infection)
+- **R**: Recovered (immune via infection)
+- **C1, C2**: Accumulator variables for primary and secondary cases
+
+With 17 age groups, this gives 170 state variables.
+
+The 17 model age groups are:
+[0,4mo), [4mo,1y), [1,5), [5,10), [10,15), [15,20), [20,25), [25,30), [30,35), [35,40), [40,45), [45,50), [50,55), [55,60), [60,65), [65,70), [70,75).
+
+### Contact Matrix and Force of Infection
+
+```{julia}
+CR = Matrix(CSV.read("data/pertussis_contact_matrix.csv", DataFrame))
+println("Contact matrix: ", size(CR))
+```
+
+The force of infection for age group $i$ is:
+$$\lambda_i = q_{1,i} \sum_{j=1}^{15} q_{2,j} \, C^\text{seas}_{ij} \frac{I_{1,j}^* + \theta \, I_{2,j}^* + \iota}{N_j^*}$$
+
+### Measurement Model
+
+The 17 model age groups are aggregated into 7 data age groups. With `model_rho=51`, there are 5 age-specific reporting probabilities. Observed cases follow a negative binomial distribution.
+
+### Model Variants
+
+| Model | $\alpha_V$ (waning) | $\epsilon_V$ (leaky) | $\theta$ (secondary) | $\rho_2$ (sec. reporting) |
+|---|---|---|---|---|
+| No-loss (SIR) | 0 | 0 | 0 | 0 |
+| Waning (WV) | estimated | 0 | estimated | estimated |
+| Leaky (LV) | 0 | estimated | estimated | estimated |
+| WV+LV | estimated | estimated | estimated | estimated |
+
+## POMP Object
+
+### Helper Functions
+
+```{julia}
+#| output: false
+const NAGES = 17
+const NAGES_CMAT = 15
+const NSEAS = 3
+
+function extract_age_vector(kw, prefix, n)
+    [Float64(kw[Symbol("$(prefix)_$i")]) for i in 1:n]
+end
+
+function age_vector_to_nt(prefix, vals)
+    NamedTuple{Tuple(Symbol("$(prefix)_$i") for i in 1:length(vals))}(Tuple(vals))
+end
+
+function reulermultinom(size, rates, dt)
+    n = length(rates)
+    trans = zeros(Float64, n)
+    remaining = round(Int, max(size, 0))
+    for i in 1:n
+        remaining <= 0 && break
+        p = clamp(1.0 - exp(-rates[i] * dt), 0.0, 1.0)
+        draw = rand(Binomial(remaining, p))
+        trans[i] = Float64(draw)
+        remaining -= draw
+    end
+    return trans
+end
+```
+
+### Setup Covariates
+
+```{julia}
+#| output: false
+covars_df = CSV.read("data/pertussis_covars.csv", DataFrame)
+
+# Shift time relative to 1990
+covars_t = covars_df.time .- 1990.0
+
+# Build interpolators
+births_itp = linear_interpolation(covars_t, Float64.(covars_df.births),
+                                   extrapolation_bc = Flat())
+mu_itps = [linear_interpolation(covars_t, Float64.(covars_df[!, "mu$i"]),
+                                 extrapolation_bc = Flat()) for i in 1:NAGES]
+seas_itps = [linear_interpolation(covars_t, Float64.(covars_df[!, "seas$i"]),
+                                   extrapolation_bc = Flat()) for i in 1:NSEAS]
+
+userdata = (; births = births_itp, mu = mu_itps, seas = seas_itps, CR = CR)
+println("Covariates loaded: ", length(covars_t), " time points")
+```
+
+### Load MLE Parameters
+
+```{julia}
+#| output: false
+function load_mle(filename)
+    df = CSV.read(filename, DataFrame)
+    nms = [replace(n, "-" => "_") for n in df.param]
+    NamedTuple{Tuple(Symbol.(nms))}(Tuple(Float64.(df.value)))
+end
+
+theta_det = load_mle("data/pertussis_mle_det.csv")
+theta_sto = load_mle("data/pertussis_mle_sto.csv")
+println("Loaded ", length(theta_det), " deterministic params, ",
+        length(theta_sto), " stochastic params")
+```
+
+### Initial Conditions
+
+```{julia}
+#| output: false
+function pertussis_rinit(; kwargs...)
+    kw = kwargs
+    # Build vectors in consistent order matching pertussis_step return
+    V  = zeros(Float64, NAGES)
+    S1 = zeros(Float64, NAGES)
+    E1 = zeros(Float64, NAGES)
+    I1 = zeros(Float64, NAGES)
+    S2 = zeros(Float64, NAGES)
+    E2 = zeros(Float64, NAGES)
+    I2 = zeros(Float64, NAGES)
+    R  = zeros(Float64, NAGES)
+    C1 = zeros(Float64, NAGES)
+    C2 = zeros(Float64, NAGES)
+    for j in 1:NAGES
+        N_j = Float64(kw[Symbol("N$j")])
+        for (vec, prefix) in [(V, "V"), (S1, "S1"), (E1, "E1"), (I1, "I1"),
+                               (S2, "S2"), (E2, "E2"), (I2, "I2"), (R, "R")]
+            frac = Float64(kw[Symbol("$(prefix)_$(j)_0")])
+            vec[j] = Float64(round(Int, frac * N_j))
+        end
+    end
+    return merge(
+        age_vector_to_nt("V",  V),  age_vector_to_nt("S1", S1),
+        age_vector_to_nt("E1", E1), age_vector_to_nt("I1", I1),
+        age_vector_to_nt("S2", S2), age_vector_to_nt("E2", E2),
+        age_vector_to_nt("I2", I2), age_vector_to_nt("R",  R),
+        age_vector_to_nt("C1", C1), age_vector_to_nt("C2", C2),
+    )
+end
+```
+
+### Stochastic Process (Euler Step)
+
+```{julia}
+#| output: false
+function pertussis_step(; t, dt, births, mu, seas, CR, kwargs...)
+    kw = kwargs
+
+    # Extract state vectors
+    V  = extract_age_vector(kw, "V",  NAGES)
+    S1 = extract_age_vector(kw, "S1", NAGES)
+    E1 = extract_age_vector(kw, "E1", NAGES)
+    I1 = extract_age_vector(kw, "I1", NAGES)
+    S2 = extract_age_vector(kw, "S2", NAGES)
+    E2 = extract_age_vector(kw, "E2", NAGES)
+    I2 = extract_age_vector(kw, "I2", NAGES)
+    R  = extract_age_vector(kw, "R",  NAGES)
+    C1 = extract_age_vector(kw, "C1", NAGES)
+    C2 = extract_age_vector(kw, "C2", NAGES)
+
+    # Clamp negatives
+    V  .= max.(V, 0.0); S1 .= max.(S1, 0.0); E1 .= max.(E1, 0.0); I1 .= max.(I1, 0.0)
+    S2 .= max.(S2, 0.0); E2 .= max.(E2, 0.0); I2 .= max.(I2, 0.0); R  .= max.(R, 0.0)
+
+    # Extract parameters
+    sigma_p   = Float64(kw[:sigma])
+    gamma_p   = Float64(kw[:gamma])
+    theta_p   = Float64(kw[:theta])
+    iota_p    = Float64(kw[:iota])
+    alphaV_p  = Float64(kw[:alphaV])
+    alphaI_p  = Float64(kw[:alphaI])
+    epsilonV_p = Float64(kw[:epsilonV])
+    epsilonI_p = Float64(kw[:epsilonI])
+    epsA_p    = Float64(kw[:epsA])
+    v1_p      = Float64(kw[:v1])
+    v2_p      = Float64(kw[:v2])
+    t0_p      = Float64(kw[:t0])
+    t1_p      = Float64(kw[:t1])
+
+    delta = [Float64(kw[Symbol("delta$i")]) for i in 1:NAGES]
+    N_pop = [Float64(kw[Symbol("N$i")]) for i in 1:NAGES]
+    q1_raw = [Float64(kw[Symbol("q1_$i")]) for i in 1:NAGES]
+    q2_raw = [Float64(kw[Symbol("q2_$i")]) for i in 1:NAGES]
+    omegaC = [Float64(kw[Symbol("omegaC$i")]) for i in 1:NSEAS]
+    omegaT = [Float64(kw[Symbol("omegaT$i")]) for i in 1:NSEAS]
+
+    time_switch = 1996.75 - 1990.0
+    tstart_boost = 1967.0 - 1990.0
+
+    # Vaccine coverage
+    v1_t = t < t0_p ? 0.0 : (t < t1_p ? v1_p * (t - t0_p) / (t1_p - t0_p) : v1_p)
+    v2_t = if tstart_boost >= t1_p
+        t < tstart_boost ? 0.0 : v2_p
+    else
+        t < tstart_boost ? 0.0 : (t < t1_p ? v2_p * (t - t0_p) / (t1_p - t0_p) : v2_p)
+    end
+    v2_t_corr = epsA_p * v1_t / (epsA_p * v1_t + 1.0 - v1_t + 1e-10) * v2_t
+
+    # Interpolate covariates
+    births_t = births(t)
+    mu_t = [mu[i](t) for i in 1:NAGES]
+    seas_t = [seas[i](t) for i in 1:NSEAS]
+
+    # Total population
+    N_vec = V .+ S1 .+ E1 .+ I1 .+ S2 .+ E2 .+ I2 .+ R
+
+    # Contact matrix with seasonality
+    Cseas = copy(CR)
+    seas_multC = sum(omegaC[i] * seas_t[i] for i in 1:NSEAS-1) -
+                 sum(omegaC[1:NSEAS-1]) * seas_t[NSEAS]
+    seas_multT = sum(omegaT[i] * seas_t[i] for i in 1:NSEAS-1) -
+                 sum(omegaT[1:NSEAS-1]) * seas_t[NSEAS]
+    Cseas[2, 2] *= exp(seas_multC)  # 5-10y (1-indexed contact group 2)
+    Cseas[3, 3] *= exp(seas_multT)  # 10-15y
+    Cseas[4, 4] *= exp(seas_multT)  # 15-20y
+
+    # Augmented contact matrix (17x15): first 3 model ages use CM row 1
+    Cseas_aug = zeros(NAGES, NAGES_CMAT)
+    for i in 1:NAGES, j in 1:NAGES_CMAT
+        Cseas_aug[i, j] = i <= 3 ? Cseas[1, j] : Cseas[i - 2, j]
+    end
+
+    # Aggregate infected for contact-matrix age groups
+    I1_tilde = zeros(NAGES_CMAT); I2_tilde = zeros(NAGES_CMAT); N_tilde = zeros(NAGES_CMAT)
+    I1_tilde[1] = I1[1] + I1[2] + I1[3]
+    I2_tilde[1] = I2[1] + I2[2] + I2[3]
+    N_tilde[1]  = N_vec[1] + N_vec[2] + N_vec[3]
+    for i in 2:NAGES_CMAT
+        I1_tilde[i] = I1[i + 2]; I2_tilde[i] = I2[i + 2]; N_tilde[i] = N_vec[i + 2]
+    end
+
+    # Susceptibility (model_q=332: multiplicative)
+    q1_vec = zeros(NAGES); q2_vec = zeros(NAGES_CMAT)
+    for i in 1:NAGES_CMAT; q2_vec[i] = q2_raw[i]; end
+    q1_vec[1] = q1_vec[2] = q1_raw[1]
+    q1_vec[3] = q1_raw[1]; q1_vec[4] = q1_raw[1]
+    q1_vec[5] = q1_vec[6] = q1_raw[1] * q1_raw[2]
+    for i in 7:NAGES; q1_vec[i] = q1_raw[1] * q1_raw[2] * q1_raw[3]; end
+
+    # Force of infection
+    lambda = zeros(NAGES)
+    for i in 1:NAGES
+        for j in 1:NAGES_CMAT
+            N_tilde[j] > 0 || continue
+            lambda[i] += q2_vec[j] * Cseas_aug[i, j] * (I1_tilde[j] + theta_p * I2_tilde[j] + iota_p) / N_tilde[j]
+        end
+        lambda[i] *= q1_vec[i]
+    end
+
+    # Transition arrays
+    fromV  = zeros(Float64, NAGES, 3); fromS1 = zeros(Float64, NAGES, 3)
+    fromE1 = zeros(Float64, NAGES, 2); fromI1 = zeros(Float64, NAGES, 2)
+    fromS2 = zeros(Float64, NAGES, 3); fromE2 = zeros(Float64, NAGES, 2)
+    fromI2 = zeros(Float64, NAGES, 2); fromR  = zeros(Float64, NAGES, 3)
+
+    birth_no = Float64(rand(Poisson(max(births_t * dt, 0.0))))
+
+    # Age group 1 (newborns): no V, vaccination upon aging
+    tr = reulermultinom(S1[1], [lambda[1], delta[1] * (1.0 - v1_t * (1.0 - epsA_p)), delta[1] * v1_t * (1.0 - epsA_p)], dt)
+    fromS1[1, :] .= tr
+    tr = reulermultinom(S2[1], [lambda[1], delta[1] * (1.0 - v1_t * (1.0 - epsA_p)), delta[1] * v1_t * (1.0 - epsA_p)], dt)
+    fromS2[1, :] .= tr
+
+    tr = reulermultinom(E1[1], [sigma_p, delta[1]], dt); fromE1[1, :] .= tr
+    tr = reulermultinom(E2[1], [sigma_p, delta[1]], dt); fromE2[1, :] .= tr
+    tr = reulermultinom(I1[1], [gamma_p, delta[1]], dt); fromI1[1, :] .= tr
+    tr = reulermultinom(I2[1], [gamma_p, delta[1]], dt); fromI2[1, :] .= tr
+    tr = reulermultinom(R[1],  [alphaI_p, epsilonI_p * lambda[1], delta[1]], dt); fromR[1, :] .= tr
+
+    # Age group 3 (1-5y): preschool booster
+    tr = reulermultinom(V[3], [alphaV_p, epsilonV_p * lambda[3], delta[3]], dt); fromV[3, :] .= tr
+    tr = reulermultinom(S1[3], [lambda[3], delta[3] * (1.0 - v2_t_corr * (1.0 - epsA_p)), delta[3] * v2_t_corr * (1.0 - epsA_p)], dt)
+    fromS1[3, :] .= tr
+    tr = reulermultinom(S2[3], [lambda[3], delta[3] * (1.0 - v2_t * (1.0 - epsA_p)), delta[3] * v2_t * (1.0 - epsA_p)], dt)
+    fromS2[3, :] .= tr
+    tr = reulermultinom(E1[3], [sigma_p, delta[3]], dt); fromE1[3, :] .= tr
+    tr = reulermultinom(E2[3], [sigma_p, delta[3]], dt); fromE2[3, :] .= tr
+    tr = reulermultinom(I1[3], [gamma_p, delta[3]], dt); fromI1[3, :] .= tr
+    tr = reulermultinom(I2[3], [gamma_p, delta[3]], dt); fromI2[3, :] .= tr
+    tr = reulermultinom(R[3],  [alphaI_p, epsilonI_p * lambda[3], delta[3]], dt); fromR[3, :] .= tr
+
+    # Other age groups (2, 4-17)
+    for i in [2; 4:NAGES...]
+        tr = reulermultinom(V[i],  [alphaV_p, epsilonV_p * lambda[i], delta[i]], dt); fromV[i, :] .= tr
+        tr = reulermultinom(S1[i], [lambda[i], delta[i]], dt); fromS1[i, 1:2] .= tr
+        tr = reulermultinom(S2[i], [lambda[i], delta[i]], dt); fromS2[i, 1:2] .= tr
+        tr = reulermultinom(E1[i], [sigma_p, delta[i]], dt); fromE1[i, :] .= tr
+        tr = reulermultinom(E2[i], [sigma_p, delta[i]], dt); fromE2[i, :] .= tr
+        tr = reulermultinom(I1[i], [gamma_p, delta[i]], dt); fromI1[i, :] .= tr
+        tr = reulermultinom(I2[i], [gamma_p, delta[i]], dt); fromI2[i, :] .= tr
+        tr = reulermultinom(R[i],  [alphaI_p, epsilonI_p * lambda[i], delta[i]], dt); fromR[i, :] .= tr
+    end
+
+    # Balance: age group 1
+    S1[1] += birth_no - fromS1[1,1] - fromS1[1,2] - fromS1[1,3]
+    E1[1] += fromS1[1,1] - fromE1[1,1] - fromE1[1,2]
+    I1[1] += fromE1[1,1] - fromI1[1,1] - fromI1[1,2]
+    S2[1] += fromR[1,1] - fromS2[1,1] - fromS2[1,2] - fromS2[1,3]
+    E2[1] += fromS2[1,1] + fromR[1,2] - fromE2[1,1] - fromE2[1,2]
+    I2[1] += fromE2[1,1] - fromI2[1,1] - fromI2[1,2]
+    R[1]  += fromI1[1,1] + fromI2[1,1] - fromR[1,1] - fromR[1,2] - fromR[1,3]
+    C1[1] += fromI1[1,1]; C2[1] += fromI2[1,1]
+
+    # Balance: age groups 2-17
+    for i in 2:NAGES
+        V[i]  += fromV[i-1,3] - fromV[i,1] - fromV[i,2] - fromV[i,3]
+        S1[i] += fromS1[i-1,2] - fromS1[i,1] - fromS1[i,2] - fromS1[i,3]
+        E1[i] += fromE1[i-1,2] + fromS1[i,1] - fromE1[i,1] - fromE1[i,2]
+        I1[i] += fromI1[i-1,2] + fromE1[i,1] - fromI1[i,1] - fromI1[i,2]
+        S2[i] += fromS2[i-1,2] + fromR[i,1] + fromV[i,1] - fromS2[i,1] - fromS2[i,2] - fromS2[i,3]
+        E2[i] += fromE2[i-1,2] + fromS2[i,1] + fromR[i,2] + fromV[i,2] - fromE2[i,1] - fromE2[i,2]
+        I2[i] += fromI2[i-1,2] + fromE2[i,1] - fromI2[i,1] - fromI2[i,2]
+        R[i]  += fromR[i-1,3] + fromI1[i,1] + fromI2[i,1] - fromR[i,1] - fromR[i,2] - fromR[i,3]
+        C1[i] += fromI1[i,1]; C2[i] += fromI2[i,1]
+
+        # Vaccination: aP=wP (model_vac=0)
+        V[i] += fromS1[i-1,3] + fromS2[i-1,3]
+    end
+
+    # Migration
+    for i in 1:NAGES
+        mig = exp(mu_t[i] * dt)
+        V[i]  = round(V[i]  * mig); S1[i] = round(S1[i] * mig)
+        E1[i] = round(E1[i] * mig); I1[i] = round(I1[i] * mig)
+        S2[i] = round(S2[i] * mig); E2[i] = round(E2[i] * mig)
+        I2[i] = round(I2[i] * mig); R[i]  = round(R[i]  * mig)
+        C1[i] = round(C1[i]); C2[i] = round(C2[i])
+    end
+
+    return merge(
+        age_vector_to_nt("V",  V),  age_vector_to_nt("S1", S1),
+        age_vector_to_nt("E1", E1), age_vector_to_nt("I1", I1),
+        age_vector_to_nt("S2", S2), age_vector_to_nt("E2", E2),
+        age_vector_to_nt("I2", I2), age_vector_to_nt("R",  R),
+        age_vector_to_nt("C1", C1), age_vector_to_nt("C2", C2),
+    )
+end
+```
+
+### Measurement Model
+
+```{julia}
+#| output: false
+function pertussis_logdmeasure(; kwargs...)
+    kw = kwargs
+
+    C1 = extract_age_vector(kw, "C1", NAGES)
+    C2 = extract_age_vector(kw, "C2", NAGES)
+
+    # Aggregate to 7 data age groups
+    C1_vec = [C1[1] + C1[2], C1[3], C1[4], C1[5], C1[6],
+              C1[7] + C1[8] + C1[9] + C1[10],
+              sum(C1[11:17])]
+    C2_vec = [C2[1] + C2[2], C2[3], C2[4], C2[5], C2[6],
+              C2[7] + C2[8] + C2[9] + C2[10],
+              sum(C2[11:17])]
+
+    # Reporting probs (model_rho=51)
+    rho1_1 = Float64(kw[:rho1_1]); rho1_2 = Float64(kw[:rho1_2])
+    rho1_3 = Float64(kw[:rho1_3]); rho1_4 = Float64(kw[:rho1_4])
+    rho1_5 = Float64(kw[:rho1_5])
+    rho2_p = Float64(kw[:rho2]); tau_p = Float64(kw[:tau])
+
+    # Guard against invalid parameters (can occur during MIF2 perturbation)
+    tau_p <= 0 && return -Inf
+
+    rho_vec = [rho1_1, rho1_2 * rho1_1, rho1_3 * rho1_1,
+               rho1_4, rho1_4, rho1_5 * rho1_4, rho1_5 * rho1_4]
+
+    obs_syms = [:age_0_1, :age_1_5, :age_5_10, :age_10_15, :age_15_20, :age_20_40, :age_40p]
+
+    f = 0.0
+    r = 1.0 / tau_p
+    for i in 1:7
+        obs_val = kw[obs_syms[i]]
+        ismissing(obs_val) && continue
+        mu_val = max(rho_vec[i] * (C1_vec[i] + rho2_p * C2_vec[i]), 0.0)
+        if mu_val > 0
+            f += logpdf(NegativeBinomial(r, r / (r + mu_val)), round(Int, obs_val))
+        else
+            f += (obs_val == 0 ? 0.0 : -Inf)
+        end
+    end
+    return f
+end
+
+function pertussis_rmeasure(; kwargs...)
+    kw = kwargs
+
+    C1 = extract_age_vector(kw, "C1", NAGES)
+    C2 = extract_age_vector(kw, "C2", NAGES)
+
+    C1_vec = [C1[1] + C1[2], C1[3], C1[4], C1[5], C1[6],
+              C1[7] + C1[8] + C1[9] + C1[10], sum(C1[11:17])]
+    C2_vec = [C2[1] + C2[2], C2[3], C2[4], C2[5], C2[6],
+              C2[7] + C2[8] + C2[9] + C2[10], sum(C2[11:17])]
+
+    rho1_1 = Float64(kw[:rho1_1]); rho1_2 = Float64(kw[:rho1_2])
+    rho1_3 = Float64(kw[:rho1_3]); rho1_4 = Float64(kw[:rho1_4])
+    rho1_5 = Float64(kw[:rho1_5])
+    rho2_p = Float64(kw[:rho2]); tau_p = Float64(kw[:tau])
+
+    rho_vec = [rho1_1, rho1_2 * rho1_1, rho1_3 * rho1_1,
+               rho1_4, rho1_4, rho1_5 * rho1_4, rho1_5 * rho1_4]
+
+    obs = zeros(Float64, 7)
+    r = 1.0 / tau_p
+    for i in 1:7
+        mu_val = max(rho_vec[i] * (C1_vec[i] + rho2_p * C2_vec[i]), 0.0)
+        obs[i] = mu_val > 0 ? Float64(rand(NegativeBinomial(r, r / (r + mu_val)))) : 0.0
+    end
+
+    return (age_0_1 = obs[1], age_1_5 = obs[2], age_5_10 = obs[3],
+            age_10_15 = obs[4], age_15_20 = obs[5], age_20_40 = obs[6], age_40p = obs[7])
+end
+```
+
+### Build POMP Object
+
+```{julia}
+#| output: false
+# Shift data time
+dat_shifted = copy(dat)
+dat_shifted.time .= dat_shifted.time .- 1990.0
+
+# Build observation data with NA prepended for burn-in
+time_start_sim = -120.0
+time_append = collect(range(time_start_sim + 1, 0, step = 1.0))
+
+obs_times = vcat(time_append, Float64.(dat_shifted.time))
+obs_data = vcat(
+    [(age_0_1 = missing, age_1_5 = missing, age_5_10 = missing,
+      age_10_15 = missing, age_15_20 = missing, age_20_40 = missing,
+      age_40p = missing) for _ in time_append],
+    [(age_0_1 = Float64(r.age_0_1), age_1_5 = Float64(r.age_1_5),
+      age_5_10 = Float64(r.age_5_10), age_10_15 = Float64(r.age_10_15),
+      age_15_20 = Float64(r.age_15_20), age_20_40 = Float64(r.age_20_40),
+      age_40p = Float64(r.age_40p)) for r in eachrow(dat_shifted)]
+)
+
+# Set WV model: epsilonV = 0
+theta_wv = merge(theta_det, (epsilonV = 0.0,))
+
+# Accumulator variables
+accum = merge(
+    NamedTuple{Tuple(Symbol("C1_$i") for i in 1:NAGES)}(Tuple(zeros(NAGES))),
+    NamedTuple{Tuple(Symbol("C2_$i") for i in 1:NAGES)}(Tuple(zeros(NAGES)))
+)
+
+pertussis = pomp(
+    obs_data;
+    t0 = time_start_sim,
+    times = obs_times,
+    params = theta_wv,
+    accumvars = accum,
+    rinit = pertussis_rinit,
+    rprocess = euler(pertussis_step; dt = 0.01),
+    logdmeasure = pertussis_logdmeasure,
+    rmeasure = pertussis_rmeasure,
+    userdata = userdata,
+)
+
+println("POMP object: ", length(times(pertussis)), " time points")
+```
+
+## Trajectory Matching (Deterministic)
+
+### Simulation at the Deterministic MLE
+
+```{julia}
+#| fig-format: png
+sim1 = simulate(pertussis; nsim = 1, params = theta_wv)
+sim_df = melt(sim1[1])
+sim_obs = filter(row -> row.time > 0, sim_df)
+sim_obs.total = coalesce.(sim_obs.age_0_1, 0.0) .+ coalesce.(sim_obs.age_1_5, 0.0) .+
+                coalesce.(sim_obs.age_5_10, 0.0) .+ coalesce.(sim_obs.age_10_15, 0.0) .+
+                coalesce.(sim_obs.age_15_20, 0.0) .+ coalesce.(sim_obs.age_20_40, 0.0) .+
+                coalesce.(sim_obs.age_40p, 0.0)
+
+dat_plot = copy(dat_shifted)
+dat_plot.total = dat_plot.age_0_1 .+ dat_plot.age_1_5 .+ dat_plot.age_5_10 .+
+                 dat_plot.age_10_15 .+ dat_plot.age_15_20 .+ dat_plot.age_20_40 .+ dat_plot.age_40p
+
+ggplot() +
+    geom_line(dat_plot, aes(x = :time, y = :total), color = :black, linewidth = 0.4) +
+    geom_line(sim_obs, aes(x = :time, y = :total), color = :red, linewidth = 0.6) +
+    labs(x = "Time (years since 1990)", y = "Monthly cases",
+         title = "Simulation at MLE (red) vs. Data (black)") +
+    theme_minimal()
+```
+
+### Particle Filter at the MLE
+
+```{julia}
+pf = pfilter(pertussis; Np = 100, params = theta_wv)
+println("Particle filter log-likelihood: ", round(loglik(pf), digits = 1))
+```
+
+## MIF2 (Stochastic)
+
+### Quick MIF2 Demo
+
+For a production analysis, one would run MIF2 with many more particles and iterations. Here we show the call structure:
+
+```{julia}
+#| eval: false
+theta_wv_sto = merge(theta_sto, (epsilonV = 0.0,))
+
+mf = mif2(
+    pertussis;
+    Np = 100,
+    Nmif = 5,
+    params = theta_wv_sto,
+    rw_sd = (q1_1 = 0.01, q1_2 = 0.01, q1_3 = 0.01,
+             omegaC1 = 0.01, omegaC2 = 0.01,
+             omegaT1 = 0.01, omegaT2 = 0.01,
+             alphaV = 0.01, rho1_4 = 0.01, tau = 0.01,
+             rho2 = 0.01, theta = 0.01, epsA = 0.01),
+    cooling_fraction = 0.1,
+)
+
+println("MIF2 final log-likelihood: ", round(loglik(mf), digits = 1))
+```
+
+### Particle Filter at Stochastic MLE
+
+```{julia}
+#| eval: false
+pf_sto = pfilter(pertussis; Np = 100, params = theta_wv_sto)
+println("Particle filter log-likelihood (stochastic MLE): ", round(loglik(pf_sto), digits = 1))
+```
+
+## Simulations at the MLE
+
+```{julia}
+#| eval: false
+n_sims = 10
+sims = simulate(pertussis; nsim = n_sims, params = theta_wv_sto)
+
+sim_times_all = times(pertussis)
+time_idx = findall(sim_times_all .> 0)
+
+totals_matrix = zeros(n_sims, length(time_idx))
+for s in 1:n_sims
+    df_s = melt(sims[s])
+    df_obs = df_s[time_idx, :]
+    totals_matrix[s, :] .= coalesce.(df_obs.age_0_1, 0.0) .+ coalesce.(df_obs.age_1_5, 0.0) .+
+        coalesce.(df_obs.age_5_10, 0.0) .+ coalesce.(df_obs.age_10_15, 0.0) .+
+        coalesce.(df_obs.age_15_20, 0.0) .+ coalesce.(df_obs.age_20_40, 0.0) .+
+        coalesce.(df_obs.age_40p, 0.0)
+end
+
+sim_summary = DataFrame(
+    time = sim_times_all[time_idx],
+    median_cases = [median(totals_matrix[:, k]) for k in 1:length(time_idx)],
+    lower = [quantile(totals_matrix[:, k], 0.025) for k in 1:length(time_idx)],
+    upper = [quantile(totals_matrix[:, k], 0.975) for k in 1:length(time_idx)],
+)
+
+ggplot() +
+    geom_ribbon(sim_summary, aes(x = :time, ymin = :lower, ymax = :upper),
+                alpha = 0.3, fill = :steelblue) +
+    geom_line(sim_summary, aes(x = :time, y = :median_cases),
+              color = :steelblue, linewidth = 0.6) +
+    geom_line(dat_shifted, aes(x = :time, y = :total),
+              color = :black, linewidth = 0.4) +
+    labs(x = "Time (years since 1990)", y = "Monthly cases",
+         title = "Simulations at MLE vs Data") +
+    theme_minimal()
+```
+
+## Summary
+
+| Function / Component | Description |
+|---|---|
+| `pomp()` | Construct a PompObject from data and model components |
+| `euler()` | Euler method process plugin (`dt = 0.01` years) |
+| `Binomial` | Euler-multinomial transitions via sequential binomial draws |
+| `NegativeBinomial` | Negative binomial measurement model |
+| `linear_interpolation()` | Time-varying covariates (births, migration, seasonality) |
+| `mif2()` | Iterated filtering (IF2) for maximum likelihood |
+| `pfilter()` | Particle filter for likelihood evaluation |
+| `simulate()` | Forward stochastic simulation |
+| `melt()` | Convert PompObject to DataFrame |
+
+## Exercises
+
+**Exercise 1 (Burn-in sensitivity).**
+The model uses a 120-year burn-in (`t0 = -120`). Investigate how the particle filter log-likelihood changes with `t0 = -50` and `t0 = -200`. Are the results sensitive to this choice?
+
+**Exercise 2 (Particle filter precision).**
+Evaluate the stochastic log-likelihood at the WV MLE using `pfilter()` with $N_p = 200, 500, 1000, 2000$ particles. For each $N_p$, run 10 replicates and compute the log-mean-exp estimate. How does precision scale with $N_p$?
+
+**Exercise 3 (Profile likelihood for $\alpha_V$).**
+Construct a profile likelihood for the vaccine waning rate $\alpha_V$ by fixing it on a grid from 0.005 to 0.05 and running short MIF2 searches over the remaining estimated parameters.
+
+**Exercise 4 (Alternative reporting model).**
+Modify the measurement model to use only 2 reporting probabilities (0--10y vs 10+) instead of 5. How does this affect the log-likelihood and estimated waning rate?
+
+---
+
+## Benchmarks
+
+```{julia}
+#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+b_sim = @benchmark simulate($pertussis; nsim=1, params=$theta_wv) samples=10 evals=1
+b_pf = @benchmark pfilter($pertussis; Np=100, params=$theta_wv) samples=5 evals=1
+
+bench_df = DataFrame(
+    operation = ["simulate", "pfilter (Np=100)"],
+    median_ms = [median(b_sim).time / 1e6, median(b_pf).time / 1e6],
+    mean_ms = [mean(b_sim).time / 1e6, mean(b_pf).time / 1e6],
+    min_ms = [minimum(b_sim).time / 1e6, minimum(b_pf).time / 1e6],
+    language = ["Julia", "Julia"]
+)
+CSV.write("results/11_benchmarks.csv", bench_df)
+```
+
+```{julia}
+#| label: save-results
+#| output: false
+# Save log-likelihood and simulation summary for cross-language comparison
+pf_result = pfilter(pertussis; Np=100, params=theta_wv)
+loglik_df = DataFrame(
+    Np = [100],
+    loglik = [loglik(pf_result)],
+    language = ["Julia"]
+)
+CSV.write("results/11_loglik.csv", loglik_df)
+
+sim_result = simulate(pertussis; nsim=1, params=theta_wv)
+sim_df = melt(sim_result[1])
+CSV.write("results/11_simulate_summary.csv", first(sim_df, 10))
+```

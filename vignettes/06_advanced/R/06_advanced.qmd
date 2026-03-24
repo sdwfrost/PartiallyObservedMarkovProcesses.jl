@@ -1,0 +1,967 @@
+---
+title: "Advanced Methods: Probes, Trajectory Matching, and Ensemble Kalman Filters"
+subtitle: "pomp (R package)"
+author: ""
+date: last-modified
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+    theme: cosmo
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+engine: knitr
+---
+
+## Introduction
+
+This vignette introduces three advanced inference techniques for partially
+observed Markov process (POMP) models, complementing the particle filter and
+iterated filtering methods covered in earlier vignettes:
+
+1. **Probes and synthetic likelihood**: Non-parametric model assessment via
+   summary statistics, with parameter estimation by probe matching.
+2. **Trajectory matching**: Efficient fitting of deterministic (skeleton) models
+   to data via direct optimisation.
+3. **Ensemble Kalman filters (EnKF/EAKF)**: Derivative-free approximate filters
+   well-suited to near-linear, near-Gaussian models.
+4. **Weighted particle filter**: An adaptive resampling variant that can reduce
+   Monte Carlo variance in smooth likelihood surfaces.
+
+Each method addresses a different regime of model behaviour and data structure.
+Understanding when each is appropriate is as important as knowing how to run it.
+
+```{r}
+#| label: setup
+#| message: false
+#| warning: false
+
+library(pomp)
+library(tidyverse)
+
+set.seed(20240223)
+```
+
+---
+
+## Probes and Synthetic Likelihood
+
+### Motivation
+
+The particle filter provides an unbiased estimate of the likelihood
+$\mathcal{L}(\theta) = p_\theta(y_{1:T})$ but requires a tractable measurement
+density $p_\theta(y_t \mid x_t)$.  When this density is unavailable or
+computationally expensive, **probes** offer an alternative.
+
+A probe $\phi: y_{1:T} \mapsto \mathbb{R}^d$ is any function of the observed
+time series that captures salient features: means, variances, autocorrelations,
+quantiles, or spectral properties.  The idea is to ask: *do simulations from
+the model produce time series with the same features as the data?*
+
+### Synthetic Likelihood
+
+Wood (2010) formalised this intuition as the **synthetic likelihood**.  Given
+$n_\text{sim}$ simulated replicates $\tilde{y}^{(1)}, \ldots, \tilde{y}^{(n_\text{sim})}$,
+let
+
+$$
+\hat{\mu}(\theta) = \frac{1}{n_\text{sim}}\sum_{i=1}^{n_\text{sim}} \phi(\tilde{y}^{(i)}), \qquad
+\hat{\Sigma}(\theta) = \frac{1}{n_\text{sim}-1}\sum_{i=1}^{n_\text{sim}}
+  \bigl(\phi(\tilde{y}^{(i)}) - \hat{\mu}\bigr)\bigl(\phi(\tilde{y}^{(i)}) - \hat{\mu}\bigr)^\top.
+$$
+
+The synthetic log-likelihood is then
+
+$$
+\ell_\text{synth}(\theta) = \log \mathcal{N}\!\bigl(\phi(y_\text{obs}) \mid \hat{\mu}(\theta), \hat{\Sigma}(\theta)\bigr).
+$$
+
+`pomp` uses Campbell's robust covariance estimator (Krzanowski 1988, p. 231) —
+implemented in C via successive QR decompositions — which downweights outlying
+simulation replicates and improves numerical stability when $n_\text{sim}$ is
+not much larger than $d$.
+
+### Built-in Probe Functions
+
+The package provides several built-in probe factories:
+
+| Function | Returns | Description |
+|---|---|---|
+| `probe_mean(var)` | scalar | sample mean of `var` |
+| `probe_median(var)` | scalar | sample median of `var` |
+| `probe_var(var)` | scalar | sample variance of `var` |
+| `probe_sd(var)` | scalar | sample standard deviation of `var` |
+| `probe_acf(var, lags)` | vector | autocorrelation at specified lags |
+| `probe_ccf(vars, lags)` | vector | cross-correlation at specified lags |
+| `probe_quantile(var, probs)` | vector | sample quantiles |
+| `probe_period(var, kernel.width)` | scalar | dominant period (spectral peak) |
+| `probe_nlar(var, lags, powers)` | vector | nonlinear autoregressive model coefficients |
+
+Each probe factory returns a **function** with signature
+`f(y) -> numeric`, where `y` is the observation array (variables × times)
+extracted by `obs()`.  You can also write your own probe as any such function.
+
+### Running `probe()`
+
+We use the Gompertz population model — a discrete-time stochastic model for
+great tit (*Parus major*) population dynamics — as our running example.
+In the R `pomp` package, the Gompertz model uses parameters `K`, `r`, `sigma`
+(process noise s.d.), `tau` (measurement noise s.d.), and `X_0`.
+
+```{r}
+#| label: probe-setup
+
+# Build a Gompertz model with simulated data
+P <- gompertz(K=210, r=4.5, sigma=0.7, tau=0.1, X_0=150)
+
+cat("Observation variable:", rownames(obs(P)), "\n")
+cat("State variable:", rownames(states(P)), "\n")
+cat("Time points:", length(time(P)), "\n")
+cat("Parameters:", coef(P), "\n")
+```
+
+```{r}
+#| label: probe-run
+
+# Define a probe vector capturing mean, spread, and temporal autocorrelation
+probes_list <- list(
+  probe_mean(var="Y"),
+  probe_sd(var="Y"),
+  probe_acf(var="Y", lags=1:3)
+)
+
+result <- probe(P, probes=probes_list, nsim=200)
+result
+```
+
+The `probe()` function returns a `probed_pomp` object.  Key accessor functions:
+
+- `as.data.frame(result)` — data frame with probe values for both data and
+  each simulation replicate (column `.id` identifies source).
+- `logLik(result)` — the synthetic log-likelihood $\ell_\text{synth}(\theta)$.
+- `summary(result)` — quantiles and two-sided p-values for each probe.
+
+```{r}
+#| label: probe-summary
+
+cat("Synthetic log-likelihood:", logLik(result), "\n\n")
+summary(result)
+```
+
+### Visualising Probe Agreement
+
+`plot()` on a `probed_pomp` object automatically produces the canonical probe
+diagnostic: histograms of simulated probe values with vertical lines for the
+observed data values.
+
+```{r}
+#| label: probe-plot
+#| fig-width: 10
+#| fig-height: 6
+
+plot(result)
+```
+
+Probe values for the data (solid vertical lines) should fall within the bulk of
+the simulated distribution.  Values at the extremes indicate model–data
+discrepancy on that summary statistic.
+
+### Manual Probe Plot with ggplot2
+
+For publication-quality figures, convert to a data frame first:
+
+```{r}
+#| label: probe-ggplot
+#| fig-width: 8
+#| fig-height: 5
+
+df_probe <- as.data.frame(result)
+
+# Pivot to long format for faceting
+df_long <- df_probe |>
+  pivot_longer(
+    cols=-`.id`,
+    names_to="probe",
+    values_to="value"
+  )
+
+df_data  <- df_long |> filter(.id == "data")
+df_sims  <- df_long |> filter(.id != "data")
+
+ggplot(df_sims, aes(x=value)) +
+  geom_histogram(bins=30, fill="steelblue", alpha=0.7) +
+  geom_vline(
+    data=df_data,
+    aes(xintercept=value),
+    colour="firebrick", linewidth=1.2, linetype="dashed"
+  ) +
+  facet_wrap(~probe, scales="free") +
+  labs(
+    x="Probe value", y="Count",
+    title="Probe diagnostic: simulated (bars) vs observed (red dashed)"
+  ) +
+  theme_bw(base_size=12)
+```
+
+### Additional Probes: Quantiles and Period
+
+```{r}
+#| label: probe-extra
+
+# Quantile probe
+pq <- probe_quantile(var="Y", probs=c(0.1, 0.25, 0.5, 0.75, 0.9))
+cat("Data quantiles:", pq(obs(P)), "\n")
+
+# Period probe (dominant spectral frequency)
+# kernel.width controls the smoothing of the periodogram
+pp <- probe_period(var="Y", kernel.width=3)
+cat("Dominant period in data:", pp(obs(P)), "years\n")
+```
+
+### Probe Matching for Parameter Estimation
+
+**Probe matching** minimises $-\ell_\text{synth}(\theta)$ over $\theta$.  The
+function `probe_objfun` wraps `probe()` into an objective function compatible
+with `optim()`:
+
+$$
+\hat{\theta}_\text{PM} = \arg\min_{\theta} \bigl[ -\ell_\text{synth}(\theta) \bigr].
+$$
+
+```{r}
+#| label: probe-match
+
+# Build objective function estimating r and K
+# The gompertz model has built-in log transformations;
+# probe_objfun automatically applies them.
+pm_obj <- probe_objfun(
+  P,
+  probes=probes_list,
+  nsim=100,
+  est=c("r","K")
+)
+
+# Starting values (on estimation/log scale)
+start_log <- log(c(r=3.0, K=180.0))
+
+# Optimise with Nelder-Mead
+opt_res <- optim(
+  par=start_log,
+  fn=pm_obj,
+  method="Nelder-Mead",
+  control=list(maxit=500, reltol=1e-5)
+)
+
+cat("True params:      r=4.5   K=210\n")
+cat("Estimated (log):  r=", round(opt_res$par[1], 3),
+    "  K=", round(opt_res$par[2], 3), "\n")
+cat("Estimated (nat):  r=", round(exp(opt_res$par[1]), 3),
+    "  K=", round(exp(opt_res$par[2]), 3), "\n")
+cat("Converged:", opt_res$convergence == 0, "\n")
+```
+
+> **Note on nsim and accuracy**: The synthetic likelihood estimator has Monte
+> Carlo variance proportional to $1/n_\text{sim}$.  Use at least `nsim=500`
+> for production; `nsim=100` above is for speed.  The variance also grows with
+> the number of probes $d$, so choose probes that are informative but not
+> redundant.
+
+---
+
+## Trajectory Matching
+
+### Motivation
+
+When a model has a well-defined deterministic skeleton — a map or ODE
+describing the noise-free dynamics — it is often computationally cheaper to fit
+the skeleton directly to the data rather than running a stochastic filter.
+This is **trajectory matching** (TM).
+
+TM is appropriate when:
+
+- Process noise is small relative to measurement noise.
+- The skeleton trajectory is a good approximation of the stochastic mean.
+- Speed is important (TM avoids all particle resampling).
+
+TM is inappropriate when process noise is large, since the skeleton trajectory
+may diverge markedly from typical stochastic realisations.
+
+### Mathematical Formulation
+
+Given a skeleton $\Phi_\theta: x_0 \mapsto (x_1^\star, x_2^\star, \ldots, x_T^\star)$
+and a measurement log-density $\log p_\theta(y_t \mid x_t)$, the trajectory
+matching objective is
+
+$$
+Q(\theta) = -\sum_{t=1}^{T} \log p_\theta\!\bigl(y_t \mid x_t^\star(\theta)\bigr),
+$$
+
+where $x_t^\star(\theta) = \Phi_\theta(x_0)_t$.  We minimise $Q(\theta)$ over
+the free parameters.
+
+### Trajectory Matching with the Gompertz Model
+
+The Gompertz model already includes a `skeleton` (the deterministic map
+$X_t^\star = K^{1-S}(X_{t-1}^\star)^S$ with $S=e^{-r}$), so `traj_objfun`
+works directly.
+
+```{r}
+#| label: traj-gompertz-traj
+
+# Build the Gompertz model
+P_gomp <- gompertz(K=210, r=4.5, sigma=0.7, tau=0.1, X_0=150)
+
+# Compute the deterministic skeleton trajectory
+traj <- trajectory(P_gomp, format="data.frame")
+head(traj)
+```
+
+```{r}
+#| label: traj-gompertz-plot
+#| fig-width: 8
+#| fig-height: 4
+
+# Compare trajectory to data
+obs_df <- as.data.frame(P_gomp) |> filter(!is.na(Y))
+
+ggplot() +
+  geom_line(data=traj, aes(x=time, y=X), colour="steelblue", linewidth=1) +
+  geom_point(data=obs_df, aes(x=time, y=Y), colour="firebrick", size=1.5) +
+  labs(
+    x="Year", y="Population index",
+    title="Deterministic skeleton (blue) vs observed data (red)"
+  ) +
+  theme_bw()
+```
+
+### Building the Trajectory Matching Objective
+
+```{r}
+#| label: traj-objfun
+
+# Build objective function estimating r and K
+# The gompertz model has built-in log transforms via partrans,
+# so the objective works on the estimation (log) scale automatically.
+tm_obj <- traj_objfun(
+  P_gomp,
+  est=c("r","K")
+)
+
+# Evaluate at true values (on estimation/log scale)
+val_true <- tm_obj(log(c(r=4.5, K=210)))
+cat("Objective at true params:    ", round(val_true, 4), "\n")
+
+val_perturbed <- tm_obj(log(c(r=2.0, K=400)))
+cat("Objective at perturbed params:", round(val_perturbed, 4), "\n")
+```
+
+```{r}
+#| label: traj-optimize
+
+# Optimise r and K with Nelder-Mead
+tm_res <- optim(
+  par=log(c(r=3.0, K=180.0)),
+  fn=tm_obj,
+  method="Nelder-Mead",
+  control=list(maxit=1000, reltol=1e-7)
+)
+
+r_tm <- exp(tm_res$par["r"])
+K_tm <- exp(tm_res$par["K"])
+
+cat("True params:   r=4.5   K=210\n")
+cat("TM estimates:  r=", round(r_tm, 3), "  K=", round(K_tm, 3), "\n")
+cat("Converged:", tm_res$convergence == 0, "\n")
+cat("-logLik at minimum:", round(tm_res$value, 4), "\n")
+```
+
+### Using `subplex` for Better Convergence
+
+The `subplex` package often outperforms Nelder-Mead for smooth objectives:
+
+```{r}
+#| label: traj-subplex
+#| eval: false
+
+# install.packages("subplex")
+library(subplex)
+
+tm_res_sp <- subplex(
+  par=log(c(r=3.0, K=180.0)),
+  fn=tm_obj,
+  control=list(maxit=1000)
+)
+
+cat("subplex r:", round(exp(tm_res_sp$par["r"]), 3),
+    "  K:", round(exp(tm_res_sp$par["K"]), 3), "\n")
+```
+
+### How `traj_objfun` Works
+
+Internally, the objective function:
+
+1. Updates the model parameters with the proposed values (after applying the
+   inverse parameter transformation via `from_estimation_scale`).
+2. Calls `trajectory()` to compute the deterministic skeleton trajectory.
+3. Evaluates `dmeasure` at each observation time point along the trajectory.
+4. Returns the negated sum of log-densities.
+
+The object is **stateful**: it caches the last parameter values and log-likelihood,
+which can be retrieved with `coef()` and `logLik()` after calling the function.
+
+```{r}
+#| label: traj-stateful
+
+# After optimisation, query the cached state
+cat("Cached params: r =", exp(coef(tm_obj, "r")),
+    "  K =", exp(coef(tm_obj, "K")), "\n")
+cat("Cached logLik:", logLik(tm_obj), "\n")
+```
+
+### Comparing Trajectory and Particle Filter
+
+```{r}
+#| label: traj-compare
+
+pf_gomp <- pfilter(P_gomp, Np=500)
+cat("Particle filter log-lik:  ", round(logLik(pf_gomp), 4), "\n")
+cat("Trajectory matching -Q:   ", round(-val_true, 4), "\n")
+```
+
+The trajectory matching value approximates the true log-likelihood when
+process noise is small.  For the Gompertz model with `sigma=0.7` (moderate
+noise) there will be a visible discrepancy; with `sigma=0.01` they would agree
+closely.
+
+---
+
+## Ensemble Kalman Filters
+
+### Overview
+
+The Ensemble Kalman Filter (EnKF; Evensen 1994) is a Monte Carlo implementation
+of the Kalman filter that represents the filtering distribution by an ensemble
+of $N_p$ particles propagated through the model dynamics.  Unlike the sequential
+Monte Carlo particle filter, the EnKF performs a linear-Gaussian update step
+rather than importance weighting and resampling, making it:
+
+- More stable in high dimensions (no weight collapse).
+- Computationally cheaper per ensemble member.
+- Less accurate for strongly nonlinear or non-Gaussian models.
+
+### Required Components: `emeasure` and `vmeasure`
+
+The EnKF update uses the **expected observation** and **observation covariance**
+implied by the current ensemble.  You must provide two additional model
+components:
+
+- `emeasure` — a function computing $h(x) = \mathbb{E}[y \mid x]$ (the
+  measurement mean).  For `pomp`, this is specified via the `emeasure`
+  argument and should return the expected observation vector.
+- `vmeasure` — a function computing $R$ (the measurement noise covariance
+  matrix, $n_\text{obs} \times n_\text{obs}$).
+
+The Gompertz model's C-level `_gompertz_normal_emeasure` and
+`_gompertz_normal_vmeasure` are already compiled into the package, so `enkf`
+and `eakf` work out of the box:
+
+```{r}
+#| label: enkf-gompertz
+#| eval: false
+
+# Note: the built-in gompertz model uses a log-normal measurement model,
+# which can produce a degenerate vmeasure for EnKF.  We demonstrate
+# EnKF/EAKF on a custom linear-Gaussian model below instead.
+result_enkf <- enkf(P_gomp, Np=200)
+result_eakf <- eakf(P_gomp, Np=200)
+
+cat("EnKF log-likelihood:", round(logLik(result_enkf), 4), "\n")
+cat("EAKF log-likelihood:", round(logLik(result_eakf), 4), "\n")
+```
+
+### The Kalman Update Equations
+
+Let $\{X_j^-\}_{j=1}^{N_p}$ be the predicted ensemble (after propagating
+through `rprocess`) and $\bar{X}^- = N_p^{-1}\sum_j X_j^-$ be its mean.
+
+**EnKF** (perturbed observations; Burgers et al. 1998):
+
+$$
+\Sigma_{XY} = \frac{1}{N_p-1}\sum_j (X_j^- - \bar{X}^-)(Y_j^- - \bar{Y}^-)^\top,
+\quad
+\Sigma_{YY} = \frac{1}{N_p-1}\sum_j (Y_j^- - \bar{Y}^-)(Y_j^- - \bar{Y}^-)^\top + R,
+$$
+
+$$
+K = \Sigma_{YY}^{-1}\Sigma_{XY}^\top, \qquad
+X_j^+ = X_j^- + K^\top(y_\text{obs} + \varepsilon_j - Y_j^-), \quad \varepsilon_j \sim \mathcal{N}(0, R).
+$$
+
+**EAKF** (ensemble adjustment; Anderson 2001): replaces perturbed observations
+with a deterministic ensemble adjustment matrix $B$ such that the updated
+ensemble covariance equals the Kalman posterior covariance exactly.
+
+### Building a Linear-Gaussian Model from Scratch
+
+For a custom model with `emeasure` and `vmeasure`, we construct a simple
+random walk:
+
+$$
+x_t = x_{t-1} + \eta_t, \quad \eta_t \sim \mathcal{N}(0, \sigma_p^2), \qquad
+y_t = x_t + \varepsilon_t, \quad \varepsilon_t \sim \mathcal{N}(0, \sigma_m^2).
+$$
+
+```{r}
+#| label: enkf-build
+
+set.seed(42)
+sigma_p <- 1.0
+sigma_m <- 0.5
+n_obs   <- 30
+
+x_true <- cumsum(rnorm(n_obs, sd=sigma_p))
+y_obs  <- x_true + rnorm(n_obs, sd=sigma_m)
+
+lg_data <- data.frame(time=seq_len(n_obs), y=y_obs)
+
+P_lg <- pomp(
+  data=lg_data,
+  times="time", t0=0,
+  params=c(sigma_p=sigma_p, sigma_m=sigma_m, x0=0.0),
+  rinit=Csnippet("x = x0 + rnorm(0, 0.1);"),
+  rprocess=discrete_time(
+    Csnippet("x = x + rnorm(0, sigma_p);"),
+    delta.t=1
+  ),
+  # emeasure: expected observation given state
+  emeasure=Csnippet("E_y = x;"),
+  # vmeasure: obs noise covariance (1x1 matrix)
+  vmeasure=Csnippet("V_y_y = sigma_m * sigma_m;"),
+  dmeasure=Csnippet("lik = dnorm(y, x, sigma_m, give_log);"),
+  statenames="x",
+  obsnames="y",
+  paramnames=c("sigma_p","sigma_m","x0")
+)
+
+cat("Model built successfully\n")
+```
+
+```{r}
+#| label: enkf-run
+
+result_enkf_lg <- enkf(P_lg, Np=200)
+result_eakf_lg <- eakf(P_lg, Np=200)
+pf_lg           <- pfilter(P_lg, Np=1000)
+
+cat("Particle filter log-lik:", round(logLik(pf_lg), 4), "\n")
+cat("EnKF log-lik:           ", round(logLik(result_enkf_lg), 4), "\n")
+cat("EAKF log-lik:           ", round(logLik(result_eakf_lg), 4), "\n")
+```
+
+For this linear-Gaussian model, all three estimates should be similar (the
+Kalman filter is exact here).  The particle filter estimate has Monte Carlo
+variance; the EnKF/EAKF estimates are more stable.
+
+### Inspecting Filter Output
+
+```{r}
+#| label: enkf-extract
+
+# Extract filter means as data frame
+df_enkf <- as.data.frame(result_enkf_lg)
+df_eakf <- as.data.frame(result_eakf_lg)
+head(df_enkf)
+```
+
+```{r}
+#| label: enkf-plot
+#| fig-width: 8
+#| fig-height: 4
+
+# Compare filtered states to truth
+df_enkf |>
+  select(time, filter.mean.x, pred.mean.x) |>
+  pivot_longer(-time, names_to="type", values_to="x") |>
+  bind_rows(data.frame(time=seq_len(n_obs), x=x_true, type="true")) |>
+  ggplot(aes(x=time, y=x, colour=type, linetype=type)) +
+  geom_line(linewidth=0.9) +
+  scale_colour_manual(
+    values=c(filter.mean.x="steelblue", pred.mean.x="orange", true="black"),
+    labels=c("EnKF filter", "Prediction", "True state")
+  ) +
+  scale_linetype_manual(
+    values=c(filter.mean.x="solid", pred.mean.x="dashed", true="solid"),
+    labels=c("EnKF filter", "Prediction", "True state")
+  ) +
+  labs(x="Time", y="State x", colour=NULL, linetype=NULL,
+       title="EnKF filtering for a linear-Gaussian model") +
+  theme_bw()
+```
+
+```{r}
+#| label: enkf-rmse
+
+filter_x <- df_enkf$filter.mean.x
+cat("RMSE (EnKF filter mean vs true):", round(sqrt(mean((filter_x - x_true)^2)), 4), "\n")
+```
+
+### Conditional Log-Likelihood Profile
+
+```{r}
+#| label: enkf-condloglik
+#| fig-width: 8
+#| fig-height: 3.5
+
+# Compare conditional log-likelihoods across time
+tibble(
+  time=seq_len(n_obs),
+  EnKF=cond_logLik(result_enkf_lg),
+  EAKF=cond_logLik(result_eakf_lg)
+) |>
+  pivot_longer(-time, names_to="method", values_to="cll") |>
+  ggplot(aes(x=time, y=cll, colour=method)) +
+  geom_line(linewidth=0.9) +
+  labs(x="Time", y="Conditional log-likelihood",
+       title="Per-step conditional log-likelihoods: EnKF vs EAKF",
+       colour=NULL) +
+  theme_bw()
+```
+
+### When to Use EnKF vs Particle Filter
+
+| Criterion | EnKF/EAKF | Particle Filter |
+|---|---|---|
+| Model nonlinearity | Mild | Arbitrary |
+| Observation model | Requires `emeasure`/`vmeasure` | Requires `dmeasure` |
+| Dimension of state | Scales well | Suffers in high dim |
+| Non-Gaussian noise | Approximate | Exact (asymptotically) |
+| Computational cost | $O(N_p \cdot n_\text{obs})$ | $O(N_p \cdot T)$ |
+| Deterministic update | Yes (EAKF) | No |
+
+Use EnKF/EAKF when your model is approximately linear-Gaussian and you need
+fast filtering in moderate-to-high state dimensions.  Use the particle filter
+when the model is strongly nonlinear or observation noise is non-Gaussian.
+
+---
+
+## Weighted Particle Filter
+
+### Motivation
+
+The standard particle filter (bootstrap filter) resamples at every time step.
+This is safe but wasteful: after a resampling step the effective sample size
+(ESS) drops, and if the likelihood is smooth from one step to the next, the
+resampling introduces unnecessary Monte Carlo variance.
+
+The **weighted particle filter** (wpfilter; Fearnhead & Clifford 2003) defers
+resampling until the ESS falls below a trigger threshold, and then resamples
+to a target ESS level using **power resampling**:
+
+$$
+w_j^\text{resamp} \propto w_j^{1-\tau}, \qquad
+w_j^\text{post} = w_j^{\tau},
+$$
+
+where $\tau \in (0,1)$ is the `target` parameter.  Setting `trigger=1.0`
+recovers the standard particle filter (resample every step).
+
+### Mathematical Detail
+
+Let $W_j^{(k)}$ be the accumulated log-weight of particle $j$ after step $k$.
+The ESS is estimated as
+
+$$
+\text{ESS}^{(k)} = \frac{\left(\sum_j w_j^{(k)}\right)^2}{\sum_j \left(w_j^{(k)}\right)^2},
+\quad w_j^{(k)} = \exp(W_j^{(k)} - \max_i W_i^{(k)}).
+$$
+
+Resampling is triggered when $\text{ESS}^{(k)} / N_p < $ `trigger`.
+
+### Building the Example
+
+We construct a branching-process model with negative-binomial observations:
+
+$$
+x_t \mid x_{t-1} \sim \text{Poisson}(a \cdot x_{t-1}), \qquad
+y_t \mid x_t \sim \text{NegBin}(k, k/(k+x_t)).
+$$
+
+```{r}
+#| label: wpf-build
+
+set.seed(263260083)
+a_true <- 1.5
+k_true <- 7.0
+x0_true <- 5.0
+n_wp <- 20
+
+x_wp <- integer(n_wp + 1)
+x_wp[1] <- rpois(1, x0_true)
+for (i in seq_len(n_wp)) {
+  x_wp[i+1] <- rpois(1, a_true * x_wp[i])
+}
+y_wp <- rnbinom(n_wp, size=k_true, mu=x_wp[2:(n_wp+1)])
+
+wp_data <- data.frame(time=0:n_wp, y=c(NA, y_wp))
+
+P_wp <- pomp(
+  data=wp_data,
+  times="time", t0=0,
+  params=c(a=a_true, k=k_true, x0=x0_true),
+  rinit=Csnippet("x = rpois(x0);"),
+  rprocess=discrete_time(
+    Csnippet("x = rpois(a * x);"),
+    delta.t=1
+  ),
+  dmeasure=Csnippet("
+    if (ISNA(y)) {
+      lik = (give_log) ? 0 : 1;
+    } else {
+      lik = dnbinom_mu(y, k, x, give_log);
+    }
+  "),
+  statenames="x",
+  obsnames="y",
+  paramnames=c("a","k","x0")
+)
+
+cat("Data generated:", length(time(P_wp)), "time points\n")
+```
+
+### Running `wpfilter()`
+
+```{r}
+#| label: wpf-run
+
+# Standard particle filter (trigger=1.0)
+result_pf  <- wpfilter(P_wp, Np=500, trigger=1.0)
+
+# Adaptive wpfilter (trigger=0.5)
+result_wpf <- wpfilter(P_wp, Np=500, trigger=0.5, target=0.5)
+
+cat("Standard PF  log-lik:", round(logLik(result_pf), 4), "\n")
+cat("Adaptive WPF log-lik:", round(logLik(result_wpf), 4), "\n")
+```
+
+### ESS and Resampling Profile
+
+```{r}
+#| label: wpf-ess-plot
+#| fig-width: 8
+#| fig-height: 4
+
+tibble(
+  time=time(P_wp),
+  `Standard PF`=eff_sample_size(result_pf),
+  `Adaptive WPF`=eff_sample_size(result_wpf)
+) |>
+  pivot_longer(-time, names_to="method", values_to="ess") |>
+  ggplot(aes(x=time, y=ess / 500, colour=method)) +
+  geom_line(linewidth=0.9) +
+  geom_hline(yintercept=0.5, linetype="dashed", colour="grey50") +
+  labs(
+    x="Time", y="ESS / Np",
+    title="Effective sample size: standard vs adaptive particle filter",
+    colour=NULL
+  ) +
+  theme_bw()
+```
+
+```{r}
+#| label: wpf-summary
+
+cat("Min ESS (standard PF):   ", round(min(eff_sample_size(result_pf)), 1), "\n")
+cat("Min ESS (adaptive WPF):  ", round(min(eff_sample_size(result_wpf)), 1), "\n")
+cat("Mean ESS (standard PF):  ", round(mean(eff_sample_size(result_pf)), 1), "\n")
+cat("Mean ESS (adaptive WPF): ", round(mean(eff_sample_size(result_wpf)), 1), "\n")
+```
+
+### Conditional Log-Likelihood Profile
+
+```{r}
+#| label: wpf-cll-plot
+#| fig-width: 8
+#| fig-height: 3.5
+
+tibble(
+  time=time(P_wp),
+  `Standard PF`=cond_logLik(result_pf),
+  `Adaptive WPF`=cond_logLik(result_wpf)
+) |>
+  pivot_longer(-time, names_to="method", values_to="cll") |>
+  ggplot(aes(x=time, y=cll, colour=method)) +
+  geom_line(linewidth=0.9) +
+  labs(x="Time", y="Conditional log-likelihood",
+       title="Per-step conditional log-likelihoods",
+       colour=NULL) +
+  theme_bw()
+```
+
+### Converting to a Data Frame
+
+```{r}
+#| label: wpf-df
+
+df_wpf <- as.data.frame(result_wpf)
+cat("Column names:", paste(names(df_wpf), collapse=", "), "\n")
+head(df_wpf)
+```
+
+### Trigger and Target Guidelines
+
+| Setting | Effect |
+|---|---|
+| `trigger=1.0` | Resample every step (standard bootstrap filter) |
+| `trigger=0.5` | Resample when ESS drops below 50% of $N_p$ |
+| `trigger=0.0` | Never resample (weights diverge; not useful) |
+| `target=0.5` | After resampling, aim for ESS = 50% of $N_p$ |
+| `target=1.0` | After resampling, uniform weights (multinomial resample) |
+
+---
+
+## Summary Comparison
+
+| Method | Likelihood type | Requires | Best for |
+|---|---|---|---|
+| `pfilter` | Exact (MC) | `dmeasure` | General nonlinear models |
+| `wpfilter` | Exact (MC, adaptive) | `dmeasure` | Smooth likelihoods |
+| `enkf` / `eakf` | Approximate Kalman | `emeasure`, `vmeasure` | Near-linear Gaussian |
+| `traj_objfun` | Deterministic | `skeleton` | Small process noise |
+| `probe_objfun` | Synthetic likelihood | `rmeasure` | Intractable likelihood |
+
+---
+
+## Exercises
+
+1. **Probe sensitivity**: For the Gompertz model, try probe lists containing
+   only `probe_mean`, versus only `probe_acf`, versus all probes combined.
+   How does the synthetic log-likelihood surface differ over a grid of $r$
+   and $K$ values?  Which probes are most informative for each parameter?
+
+2. **Probe matching vs MIF2**: Run `mif2()` on the Gompertz model data and
+   compare the estimates to probe matching.  Which converges faster?  Which
+   is more accurate?  Discuss the trade-offs.
+
+3. **Trajectory matching residuals**: After running `traj_objfun()` on the
+   Gompertz model and optimising, extract the skeleton trajectory and compute
+   residuals $y_t - h(x_t^\star)$.  Plot the residuals against time and check
+   for autocorrelation.  What does autocorrelation imply about the model fit?
+
+4. **EnKF ensemble size**: Run `enkf()` on the linear-Gaussian model with
+   `Np = 10, 20, 50, 100, 200, 500`.  Plot log-likelihood vs $N_p$.  At what
+   ensemble size does the estimate stabilise?  Compare the computational cost
+   to `pfilter()` at the same accuracy.
+
+5. **EAKF vs EnKF**: For the Gompertz model, compare `enkf()` and `eakf()`
+   log-likelihoods as a function of `Np`.  Which is more stable at small
+   ensemble sizes?  Explain theoretically why EAKF might be preferred.
+
+6. **Weighted particle filter efficiency**: For the negative-binomial model,
+   run `wpfilter()` over a grid of `trigger` values from 0.1 to 1.0.  Plot
+   log-likelihood variance (over 20 repetitions) vs mean ESS.  Is there an
+   optimal trigger value?
+
+7. **Custom probes**: Implement a probe in R that computes the sample skewness
+   of the observations:
+   ```r
+   probe_skewness <- function(var) {
+     function(y) {
+       x <- y[var,]
+       n <- length(x)
+       m <- mean(x, na.rm=TRUE)
+       s <- sd(x, na.rm=TRUE)
+       sum(((x - m) / s)^3, na.rm=TRUE) / n
+     }
+   }
+   ```
+   Add it to the probe list and re-run `probe()` on the Gompertz data.  Is
+   the model consistent with the observed skewness?
+
+---
+
+## References
+
+- Anderson, J. L. (2001). An ensemble adjustment Kalman filter for data
+  assimilation. *Mon. Weather Rev.* **129**, 2884–2903.
+- Burgers, G., van Leeuwen, P. J., & Evensen, G. (1998). Analysis scheme in the
+  ensemble Kalman filter. *Mon. Weather Rev.* **126**, 1719–1724.
+- Evensen, G. (1994). Sequential data assimilation with a nonlinear
+  quasi-geostrophic model using Monte Carlo methods to forecast error
+  statistics. *J. Geophys. Res.* **99**, 10143–10162.
+- Fearnhead, P. & Clifford, P. (2003). On-line inference for hidden Markov
+  models via particle filters. *J. R. Stat. Soc. B* **65**, 887–899.
+- Ionides, E. L., Nguyen, D., Atchadé, Y., Stoev, S. & King, A. A. (2015).
+  Inference for dynamic and latent variable models via iterated, perturbed
+  Bayes maps. *Proc. Natl. Acad. Sci. USA* **112**, 719–724.
+- Krzanowski, W. J. (1988). *Principles of Multivariate Analysis*. Oxford
+  University Press.
+- Wood, S. N. (2010). Statistical inference for noisy nonlinear ecological
+  dynamic systems. *Nature* **466**, 1102–1104.
+
+---
+
+## Benchmarks
+
+```{r}
+#| label: benchmarks
+#| message: false
+library(microbenchmark)
+
+mb <- microbenchmark(
+  probe = probe(P_gomp, probes = list(
+    probe_mean("Y"), probe_sd("Y")), nsim = 100),
+  trajectory = trajectory(P_gomp),
+  wpfilter = wpfilter(P_wp, Np = 500, trigger = 0.5, target = 0.5),
+  times = 5
+)
+print(mb)
+
+bench_df <- data.frame(
+  operation = c("probe (nsim=100)", "trajectory", "wpfilter (Np=500)"),
+  median_ms = summary(mb)$median,
+  mean_ms = summary(mb)$mean,
+  min_ms = summary(mb)$min,
+  language = c("R", "R", "R")
+)
+```
+
+## Julia vs R Comparison
+
+```{r}
+#| label: comparison
+#| message: false
+julia_bench <- tryCatch(
+  read.csv("../results/06_benchmarks.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_bench)) {
+  comparison <- rbind(julia_bench, bench_df)
+  cat("### Timing Comparison\n\n")
+  print(knitr::kable(comparison, digits = 2))
+} else {
+  cat("Julia benchmark results not yet available.\n")
+  cat("Run the Julia vignette first to generate results/06_benchmarks.csv\n")
+}
+```
+
+```{r}
+#| label: probe-comparison
+#| message: false
+julia_probe <- tryCatch(
+  read.csv("../results/06_probe_summary.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_probe)) {
+  cat("\n### Probe Summary Comparison\n\n")
+  print(julia_probe)
+} else {
+  cat("Julia probe summary not yet available.\n")
+}
+```

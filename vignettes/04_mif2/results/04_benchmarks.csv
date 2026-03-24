@@ -1,0 +1,3 @@
+operation,median_ms,mean_ms,min_ms,language
+pfilter (Np=1000),2.071875,2.064225,2.02125,Julia
+"mif2 (Np=100, Nmif=10)",195.488834,193.964986,189.266541,Julia

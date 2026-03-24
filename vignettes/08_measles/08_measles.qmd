@@ -1,0 +1,626 @@
+---
+title: "Case Study: Measles in London"
+subtitle: "Using PartiallyObservedMarkovProcesses.jl"
+author: ""
+date: ""
+engine: julia
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+## Introduction
+
+Measles is a paradigm system for studying the dynamics of infectious diseases. Its high transmissibility, strong seasonality, and high-quality long-term surveillance records make it an ideal test case for POMP modeling. This case study is based on the analysis of **He, Ionides, and King (2010)**, who fitted a mechanistic SEIR model to weekly measles case reports from 20 cities in England and Wales.
+
+In this vignette, we:
+
+1. Build a complex **SEIR model** with term-time forcing, cohort effects, extra-demographic stochasticity, and time-varying covariates.
+2. Evaluate the model at published **maximum likelihood estimates** (MLEs).
+3. Assess model fit using simulations.
+4. Examine **profile likelihoods** for key epidemiological parameters.
+
+The material is adapted from the [SBIED short course](https://kingaa.github.io/sbied/) (Measles lesson) by Aaron A. King and Edward L. Ionides.
+
+## Data and Covariates
+
+### Measles Case Reports
+
+We use measles case reports from London, 1950--1963. The data are bundled with the R `pomp` package; we load a pre-processed CSV version here.
+
+```{julia}
+#| output: false
+using PartiallyObservedMarkovProcesses
+using Distributions
+using DataFrames
+using CSV
+using Random
+using Statistics
+using Interpolations
+using TidierPlots
+using Dates
+
+Random.seed!(594709947)
+```
+
+We load the London measles case data from a CSV file extracted from the `twentycities.rda` dataset bundled with the R `pomp` package:
+
+```{julia}
+dat = CSV.read("data/measles_london.csv", DataFrame)
+t_obs = dat.time
+cases_obs = dat.cases
+
+println("London measles data: ", nrow(dat), " observations from ",
+    round(minimum(t_obs), digits=1), " to ", round(maximum(t_obs), digits=1))
+first(dat, 5)
+```
+
+```{julia}
+ggplot(dat, aes(x = :time, y = :cases)) +
+    geom_line(color = :steelblue) +
+    labs(
+        x = "year",
+        y = "weekly cases",
+        title = "Measles Cases in London, 1950-1964"
+    ) +
+    theme_minimal()
+```
+
+### Demographic Covariates
+
+The model requires time-varying population size and birth rate data. We define these as interpolation functions that can be evaluated at any time point:
+
+```{julia}
+# London demographic data (annual) from twentycities.rda
+demog = CSV.read("data/measles_london_demog.csv", DataFrame)
+demog_years = Float64.(demog.year)
+demog_pop = Float64.(demog.pop)
+demog_births = Float64.(demog.births)
+
+# Smooth interpolation for population
+pop_itp = linear_interpolation(demog_years, demog_pop, extrapolation_bc=Flat())
+# Birth rate with 4-year delay (accounting for school entry age)
+# In the R version, the delay is applied via predict(smooth.spline(x=year+0.5, y=births), x=time-4)
+# Here we store births at year+0.5 and access at t-4.0
+br_itp = linear_interpolation(demog_years .+ 0.5, demog_births, extrapolation_bc=Flat())
+
+println("Population range: ", round(Int, pop_itp(1950.0)), " to ", round(Int, pop_itp(1963.0)))
+println("Annual births ~", round(Int, br_itp(1954.0)))
+```
+
+## The Measles SEIR Model
+
+### Model Structure
+
+The model from He et al. (2010) extends the basic SEIR model with several important features:
+
+1. **Term-time seasonality**: The transmission rate varies with school terms.
+2. **Cohort effect**: A fraction of annual births enter the susceptible class at the start of each school year.
+3. **Extra-demographic stochasticity**: Gamma white noise multiplies the force of infection.
+4. **Overdispersed normal measurement model**: Accounts for reporting variability.
+5. **Time-varying covariates**: Population size and birth rate change over time.
+
+### Seasonality
+
+Transmission rate depends on whether schools are in session:
+
+$$\beta(t) = R_0 \cdot (\gamma + \mu) \cdot \text{seas}(t)$$
+
+where $\text{seas}(t) = 1 + \text{amplitude} \cdot 0.2411/0.7589$ during school terms and $\text{seas}(t) = 1 - \text{amplitude}$ during holidays.
+
+### Force of Infection
+
+$$\text{FOI}(t) = \frac{\beta(t) \cdot (I + \iota)^\alpha}{\text{pop}(t)} \cdot \frac{dW}{dt}$$
+
+where $\iota$ is the rate of imported infections, $\alpha$ is a mixing exponent, and $dW$ is gamma white noise.
+
+### Implementation
+
+We pass the interpolation objects through `userdata` so the process model can access time-varying covariates:
+
+```{julia}
+function measles_seas(t)
+    # Term-time seasonality: school in session or not
+    day_of_year = (t - floor(t)) * 365.25
+    if (day_of_year >= 7 && day_of_year <= 100) ||
+       (day_of_year >= 115 && day_of_year <= 199) ||
+       (day_of_year >= 252 && day_of_year <= 300) ||
+       (day_of_year >= 308 && day_of_year <= 356)
+        return true  # school term
+    else
+        return false  # holiday
+    end
+end
+```
+
+```{julia}
+measles_rinit = function (; t0, pop_itp, S_0, E_0, I_0, R_0, _...)
+    pop = pop_itp(t0)
+    m = pop / (Float64(S_0) + Float64(E_0) + Float64(I_0) + Float64(R_0))
+    (
+        S = round(Int, m * Float64(S_0)),
+        E = round(Int, m * Float64(E_0)),
+        I = round(Int, m * Float64(I_0)),
+        R = round(Int, m * Float64(R_0)),
+        W = 0.0,
+        C = 0,
+    )
+end
+```
+
+The process model step function:
+
+```{julia}
+measles_step = function (; t, S, E, I, R, W, C,
+                           R0, mu, sigma, gamma, alpha, iota,
+                           sigmaSE, cohort, amplitude,
+                           pop_itp, br_itp, dt, _...)
+
+    pop = pop_itp(t)
+
+    # Cohort effect on births
+    birthrate = br_itp(t - 4.0)  # 4-year delay for school entry
+    if abs(t - floor(t) - 251.0/365.0) < 0.5 * dt
+        br = Float64(cohort) * birthrate / dt + (1.0 - Float64(cohort)) * birthrate
+    else
+        br = (1.0 - Float64(cohort)) * birthrate
+    end
+
+    # Term-time seasonality
+    if measles_seas(t)
+        seas = 1.0 + Float64(amplitude) * 0.2411 / 0.7589
+    else
+        seas = 1.0 - Float64(amplitude)
+    end
+
+    # Transmission rate
+    beta = Float64(R0) * (Float64(gamma) + Float64(mu)) * seas
+
+    # Force of infection with gamma white noise
+    foi = beta * (I + Float64(iota))^Float64(alpha) / pop
+
+    # Gamma white noise (extrademographic stochasticity)
+    sig = Float64(sigmaSE)
+    dw = if sig > 0
+        rand(Gamma(dt / sig^2, sig^2))
+    else
+        dt
+    end
+
+    rate_SI = foi * dw / dt
+    rate_Sdeath = Float64(mu)
+    rate_EI = Float64(sigma)
+    rate_Edeath = Float64(mu)
+    rate_IR = Float64(gamma)
+    rate_Ideath = Float64(mu)
+
+    # Poisson births
+    births = rand(Poisson(max(br * dt, 0.0)))
+
+    # Euler-multinomial transitions
+    prob_S = 1.0 - exp(-(rate_SI + rate_Sdeath) * dt)
+    trans_S = rand(Binomial(max(S, 0), min(prob_S, 1.0)))
+    # Split between infection and death proportionally
+    frac_inf = rate_SI / (rate_SI + rate_Sdeath + 1e-10)
+    trans_SI = rand(Binomial(trans_S, frac_inf))
+    trans_Sd = trans_S - trans_SI
+
+    prob_E = 1.0 - exp(-(rate_EI + rate_Edeath) * dt)
+    trans_E = rand(Binomial(max(E, 0), min(prob_E, 1.0)))
+    frac_EI = rate_EI / (rate_EI + rate_Edeath + 1e-10)
+    trans_EI = rand(Binomial(trans_E, frac_EI))
+    trans_Ed = trans_E - trans_EI
+
+    prob_I = 1.0 - exp(-(rate_IR + rate_Ideath) * dt)
+    trans_I = rand(Binomial(max(I, 0), min(prob_I, 1.0)))
+    frac_IR = rate_IR / (rate_IR + rate_Ideath + 1e-10)
+    trans_IR = rand(Binomial(trans_I, frac_IR))
+    trans_Id = trans_I - trans_IR
+
+    new_S = S + births - trans_SI - trans_Sd
+    new_E = E + trans_SI - trans_EI - trans_Ed
+    new_I = I + trans_EI - trans_IR - trans_Id
+    new_R = round(Int, pop) - new_S - new_E - new_I
+    new_W = W + (dw - dt) / (sig + 1e-10)
+    new_C = C + trans_IR
+
+    (
+        S = max(new_S, 0),
+        E = max(new_E, 0),
+        I = max(new_I, 0),
+        R = max(new_R, 0),
+        W = new_W,
+        C = max(new_C, 0),
+    )
+end
+```
+
+The measurement model uses a discretized overdispersed normal distribution:
+
+```{julia}
+measles_rmeasure = function (; rho, psi, C, _...)
+    m = Float64(rho) * C
+    v = m * (1.0 - Float64(rho) + Float64(psi)^2 * m)
+    sd = sqrt(max(v, 0.0))
+    raw = rand(Normal(m, sd + 1e-10))
+    (cases = max(round(Int, raw), 0),)
+end
+
+measles_logdmeasure = function (; cases, rho, psi, C, _...)
+    m = Float64(rho) * C
+    v = m * (1.0 - Float64(rho) + Float64(psi)^2 * m)
+    sd = sqrt(max(v, 0.0)) + 1e-10
+    if cases > 0
+        log(max(cdf(Normal(m, sd), cases + 0.5) - cdf(Normal(m, sd), cases - 0.5), 1e-300))
+    else
+        log(max(cdf(Normal(m, sd), cases + 0.5), 1e-300))
+    end
+end
+```
+
+### Assemble the POMP Object
+
+```{julia}
+obs_data = [(cases = c,) for c in cases_obs]
+
+m1 = pomp(
+    obs_data;
+    t0       = 2.0 * t_obs[1] - t_obs[2],
+    times    = t_obs,
+    params   = (
+        R0 = 56.8, mu = 0.02, sigma = 28.9, gamma = 30.4,
+        alpha = 0.976, iota = 2.9, rho = 0.488, sigmaSE = 0.0878,
+        psi = 0.116, cohort = 0.557, amplitude = 0.554,
+        S_0 = 0.0297, E_0 = 5.17e-5, I_0 = 5.14e-5, R_0 = 0.97,
+        pop_itp = pop_itp, br_itp = br_itp,
+    ),
+    accumvars = (C = 0, W = 0.0),
+    rinit       = measles_rinit,
+    rprocess    = euler(measles_step; dt = 1.0/365.25),
+    rmeasure    = measles_rmeasure,
+    logdmeasure = measles_logdmeasure,
+)
+
+println("Measles model: ", length(times(m1)), " time points")
+println("Time range: ", round(minimum(times(m1)), digits=2), " to ", round(maximum(times(m1)), digits=2))
+```
+
+## Maximum Likelihood Estimates
+
+The table below contains MLEs for 20 cities from He et al. (2010):
+
+```{julia}
+mles_data = [
+    ("Bedwellty", -1125.1, 24.7, 0.16, 0.311, 0.0611, 0.0396, 0.351),
+    ("Birmingham", -3239.3, 43.4, 0.428, 0.544, 0.0611, 0.343, 0.331),
+    ("Bradford", -2586.6, 32.1, 0.236, 0.599, 0.0451, 0.244, 0.297),
+    ("Bristol", -2681.6, 26.8, 0.203, 0.626, 0.0392, 0.441, 0.344),
+    ("Cardiff", -2364.9, 34.4, 0.223, 0.602, 0.0539, 0.141, 0.267),
+    ("Consett", -1362.9, 35.9, 0.2, 0.65, 0.0712, 0.0731, 0.31),
+    ("Dalton.in.Furness", -726.1, 28.3, 0.203, 0.455, 0.0779, 0.0386, 0.421),
+    ("Halesworth", -318.6, 33.1, 0.381, 0.754, 0.0748, 0.00912, 0.547),
+    ("Hastings", -1583.7, 34.2, 0.299, 0.695, 0.0955, 0.186, 0.329),
+    ("Hull", -2729.4, 38.9, 0.221, 0.582, 0.0636, 0.142, 0.275),
+    ("Leeds", -2918.6, 47.8, 0.267, 0.666, 0.0778, 1.25, 0.592),
+    ("Lees", -548.1, 29.7, 0.153, 0.612, 0.0802, 0.0311, 0.648),
+    ("Liverpool", -3403.1, 48.1, 0.305, 0.494, 0.0533, 0.263, 0.191),
+    ("London", -3804.9, 56.8, 0.554, 0.488, 0.0878, 2.9, 0.557),
+    ("Manchester", -3250.9, 32.9, 0.29, 0.55, 0.0551, 0.59, 0.362),
+    ("Mold", -296.5, 21.4, 0.271, 0.131, 0.0544, 0.0145, 0.436),
+    ("Northwich", -1195.1, 30.1, 0.423, 0.795, 0.0857, 0.0602, 0.236),
+    ("Nottingham", -2703.5, 22.6, 0.157, 0.609, 0.038, 0.17, 0.34),
+    ("Oswestry", -696.1, 52.9, 0.339, 0.631, 0.0699, 0.0298, 0.263),
+    ("Sheffield", -2810.7, 33.1, 0.313, 0.649, 0.0428, 0.853, 0.225),
+]
+
+mles_df = DataFrame(
+    town = [x[1] for x in mles_data],
+    loglik = [x[2] for x in mles_data],
+    R0 = [x[3] for x in mles_data],
+    amplitude = [x[4] for x in mles_data],
+    rho = [x[5] for x in mles_data],
+    sigmaSE = [x[6] for x in mles_data],
+    iota = [x[7] for x in mles_data],
+    cohort = [x[8] for x in mles_data],
+)
+
+mles_df
+```
+
+### London MLE Parameters
+
+```{julia}
+theta = (
+    R0 = 56.8, mu = 0.02, sigma = 28.9, gamma = 30.4,
+    alpha = 0.976, iota = 2.9, rho = 0.488, sigmaSE = 0.0878,
+    psi = 0.116, cohort = 0.557, amplitude = 0.554,
+    S_0 = 0.0297, E_0 = 5.17e-5, I_0 = 5.14e-5, R_0 = 0.97,
+    pop_itp = pop_itp, br_itp = br_itp,
+)
+
+println("London MLE:")
+println("  R0 = ", theta.R0)
+println("  amplitude = ", theta.amplitude)
+println("  sigmaSE = ", theta.sigmaSE)
+println("  rho = ", theta.rho)
+```
+
+### Particle Filter at the MLE
+
+```{julia}
+# Run particle filter
+pf = pfilter(m1; Np = 5000, params = theta)
+println("Log-likelihood: ", round(loglik(pf), digits = 1))
+```
+
+```{julia}
+# Multiple runs for more precise estimate
+lls = [loglik(pfilter(m1; Np = 5000, params = theta)) for _ in 1:4]
+ll_mean = log(mean(exp.(lls .- maximum(lls)))) + maximum(lls)
+println("Log-likelihood (log-mean-exp of 4 runs): ", round(ll_mean, digits = 1))
+println("Individual runs: ", round.(lls, digits = 1))
+```
+
+### Simulations at the MLE
+
+```{julia}
+sims = simulate(m1; nsim = 10, params = theta)
+
+sim_dfs = vcat(
+    [begin
+        df_i = melt(sims[i])
+        df_i[!, :sim] .= string(i)
+        select(df_i, :time, :cases, :sim)
+    end for i in 1:length(sims)]...
+)
+
+# Add data
+data_df = DataFrame(time = t_obs, cases = Float64.(cases_obs), sim = fill("data", length(t_obs)))
+ggplot() +
+    geom_line(sim_dfs, aes(x = :time, y = :cases, group = :sim),
+        color = :steelblue, alpha = 0.3) +
+    geom_line(data_df, aes(x = :time, y = :cases),
+        color = :red, linewidth = 1) +
+    labs(
+        x = "year",
+        y = "weekly cases",
+        title = "London Measles: Simulations (blue) vs. Data (red)"
+    ) +
+    theme_minimal()
+```
+
+## Model Diagnostics
+
+### Conditional Log-Likelihood Analysis
+
+We can examine the conditional log-likelihoods from the particle filter to identify time periods where the model struggles:
+
+```{julia}
+# Run multiple particle filters for stable conditional log-likelihood estimates
+n_pf_reps = 10
+cond_lls = hcat([pfilter(m1; Np = 2000, params = theta).cond_logLik for _ in 1:n_pf_reps]...)
+mean_cond_ll = vec(mean(cond_lls, dims = 2))
+var_cond_ll = vec(var(cond_lls, dims = 2))
+
+println("Mean conditional log-likelihood range: ", round(minimum(mean_cond_ll), digits=2),
+    " to ", round(maximum(mean_cond_ll), digits=2))
+println("Max variance: ", round(maximum(var_cond_ll), digits=2))
+```
+
+```{julia}
+diag_df = DataFrame(time = collect(times(m1)), mean_cll = mean_cond_ll, var_cll = var_cond_ll)
+
+ggplot(diag_df, aes(x = :time, y = :var_cll)) +
+    geom_point(color = :steelblue, size = 1) +
+    labs(
+        x = "year",
+        y = "variance of conditional log-likelihood",
+        title = "Particle Filter Variance Over Time"
+    ) +
+    theme_minimal()
+```
+
+High-variance time points indicate where the particle filter is struggling, typically at the onset of epidemics when the model must quickly redistribute particles.
+
+## Profile Likelihoods
+
+Pre-computed profile likelihoods from extensive MIF2 searches are available for several key parameters.
+
+### Basic Reproduction Number ($R_0$)
+
+```{julia}
+R0_prof = CSV.read("data/measles_R0profile.csv", DataFrame)
+
+# Get best loglik per R0 value
+R0_best = combine(groupby(R0_prof, :R0), :loglik => maximum => :loglik)
+R0_best[!, :dll] = R0_best.loglik .- maximum(R0_best.loglik)
+
+threshold_95 = -0.5 * quantile(Chisq(1), 0.95)
+R0_best[!, :threshold] .= threshold_95
+
+ggplot(R0_best) +
+    geom_point(aes(x = :R0, y = :dll), color = :red) +
+    geom_line(aes(x = :R0, y = :threshold), linetype = :dash) +
+    labs(
+        x = "R0",
+        y = "profile log likelihood",
+        title = "Profile Likelihood for R0 (London)"
+    ) +
+    theme_minimal()
+```
+
+### Seasonal Amplitude
+
+```{julia}
+amp_prof = CSV.read("data/measles_amplitude.csv", DataFrame)
+
+amp_best = combine(groupby(amp_prof, :amplitude), :loglik => maximum => :loglik)
+amp_best[!, :dll] = amp_best.loglik .- maximum(amp_best.loglik)
+
+amp_best[!, :threshold] .= threshold_95
+
+ggplot(amp_best) +
+    geom_point(aes(x = :amplitude, y = :dll), color = :red) +
+    geom_line(aes(x = :amplitude, y = :threshold), linetype = :dash) +
+    labs(
+        x = "amplitude",
+        y = "profile log likelihood",
+        title = "Profile Likelihood for Seasonal Amplitude (London)"
+    ) +
+    theme_minimal()
+```
+
+### Cohort Effect
+
+```{julia}
+cohort_prof = CSV.read("data/measles_cohort.csv", DataFrame)
+
+cohort_best = combine(groupby(cohort_prof, :cohort), :loglik => maximum => :loglik)
+cohort_best[!, :dll] = cohort_best.loglik .- maximum(cohort_best.loglik)
+
+cohort_best[!, :threshold] .= threshold_95
+
+ggplot(cohort_best) +
+    geom_point(aes(x = :cohort, y = :dll), color = :red) +
+    geom_line(aes(x = :cohort, y = :threshold), linetype = :dash) +
+    labs(
+        x = "cohort effect",
+        y = "profile log likelihood",
+        title = "Profile Likelihood for Cohort Effect (London)"
+    ) +
+    theme_minimal()
+```
+
+### Imported Infections ($\iota$)
+
+```{julia}
+iota_prof = CSV.read("data/measles_iota.csv", DataFrame)
+
+iota_best = combine(groupby(iota_prof, :iota), :loglik => maximum => :loglik)
+iota_best[!, :dll] = iota_best.loglik .- maximum(iota_best.loglik)
+
+iota_best[!, :threshold] .= threshold_95
+
+ggplot(iota_best) +
+    geom_point(aes(x = :iota, y = :dll), color = :red) +
+    geom_line(aes(x = :iota, y = :threshold), linetype = :dash) +
+    labs(
+        x = "iota (imported infections)",
+        y = "profile log likelihood",
+        title = "Profile Likelihood for Imported Infections (London)"
+    ) +
+    theme_minimal()
+```
+
+### Extra-Demographic Noise ($\sigma_{SE}$)
+
+```{julia}
+noise_prof = CSV.read("data/measles_env_noise.csv", DataFrame)
+
+# The env_noise profiles use 'eta' as the noise parameter
+if "eta" in names(noise_prof)
+    eta_best = combine(groupby(noise_prof, :eta), :loglik => maximum => :loglik)
+    eta_best[!, :dll] = eta_best.loglik .- maximum(eta_best.loglik)
+
+    eta_best[!, :threshold] .= threshold_95
+
+    ggplot(eta_best) +
+        geom_point(aes(x = :eta, y = :dll), color = :red) +
+        geom_line(aes(x = :eta, y = :threshold), linetype = :dash) +
+        labs(
+            x = "sigmaSE (environmental noise)",
+            y = "profile log likelihood",
+            title = "Profile Likelihood for Environmental Noise (London)"
+        ) +
+        theme_minimal()
+end
+```
+
+## Key Findings
+
+The results from He et al. (2010), confirmed by the profile likelihoods above, reveal:
+
+- **High $R_0$**: London measles has $R_0 \approx 57$, reflecting extremely high transmissibility.
+- **Strong seasonality**: The seasonal amplitude is approximately 0.55, meaning transmission varies by more than a factor of 3 between school terms and holidays.
+- **Significant cohort effect**: About 56% of births enter the susceptible class at the start of each school year rather than continuously.
+- **Extra-demographic stochasticity**: $\sigma_{SE} \approx 0.088$, indicating substantial variability beyond demographic stochasticity.
+- **Imported infections**: $\iota \approx 2.9$ cases per week are needed to prevent extinction.
+
+## Summary
+
+| Function / Component | Description |
+|---|---|
+| `pomp()` | Construct a PompObject from data and model components |
+| `euler()` | Continuous-time Euler stepping (daily steps) |
+| `Interpolations.jl` | Time-varying covariates via interpolation |
+| `userdata` params | Pass covariates as interpolation objects in params |
+| `Binomial` / `Gamma` / `Normal` | Stochastic transitions, white noise, measurement |
+| `pfilter()` | Bootstrap particle filter |
+| `simulate()` | Forward simulation from model |
+| `melt()` | Convert PompObject to DataFrame |
+
+## Exercises
+
+**Exercise 1 (Simulation study).**
+Simulate 20 trajectories from the London MLE parameters and compare them visually to the data. Does the model capture the interepidemic troughs?
+
+**Exercise 2 (Parameter sensitivity).**
+How sensitive is the log-likelihood to the mixing exponent $\alpha$? Evaluate the log-likelihood at $\alpha = 0.95, 0.98, 1.0, 1.02$ while keeping all other parameters fixed.
+
+**Exercise 3 (Seasonality).**
+Investigate what happens when you remove seasonality (`amplitude = 0`). Run simulations and a particle filter. What is the effect on the log-likelihood?
+
+**Exercise 4 (Cohort effect).**
+Remove the cohort effect by setting `cohort = 0` and re-evaluate the model. Which aspects of the dynamics are most affected?
+
+**Exercise 5 (Step size).**
+The model uses a daily Euler step (`dt = 1/365.25`). What happens if you increase it to weekly (`dt = 7/365.25`)? Does the log-likelihood change significantly?
+
+## References
+
+- He, D., Ionides, E. L., & King, A. A. (2010). Plug-and-play inference for disease dynamics: measles in large and small populations as a case study. *Journal of the Royal Society Interface*, 7(43), 271-283.
+- Keeling, M. J., & Grenfell, B. T. (1997). Disease extinction and community size: modeling the persistence of measles. *Science*, 275(5296), 65-67.
+
+---
+
+## Benchmarks
+
+```{julia}
+#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+b_sim = @benchmark simulate($m1; nsim=1, params=$theta) samples=10 evals=1
+b_pf = @benchmark pfilter($m1; Np=1000, params=$theta) samples=5 evals=1
+
+bench_df = DataFrame(
+    operation = ["simulate", "pfilter (Np=1000)"],
+    median_ms = [median(b_sim).time / 1e6, median(b_pf).time / 1e6],
+    mean_ms = [mean(b_sim).time / 1e6, mean(b_pf).time / 1e6],
+    min_ms = [minimum(b_sim).time / 1e6, minimum(b_pf).time / 1e6],
+    language = ["Julia", "Julia"]
+)
+CSV.write("results/08_benchmarks.csv", bench_df)
+```
+
+```{julia}
+#| label: save-results
+#| output: false
+# Save log-likelihood for cross-language comparison
+pf_result = pfilter(m1; Np=1000, params=theta)
+loglik_df = DataFrame(
+    Np = [1000],
+    loglik = [loglik(pf_result)],
+    language = ["Julia"]
+)
+CSV.write("results/08_loglik.csv", loglik_df)
+```

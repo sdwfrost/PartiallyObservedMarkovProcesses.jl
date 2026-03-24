@@ -2,3 +2,4 @@ Manifest.toml
 /coverage/**
 /docs/build/**
 \.vscode/**
+.DS_Store

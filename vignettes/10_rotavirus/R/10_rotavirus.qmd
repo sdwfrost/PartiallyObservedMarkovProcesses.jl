@@ -1,0 +1,466 @@
+---
+title: "Case Study: Rotavirus in Germany"
+subtitle: "Using the pomp R package"
+author: ""
+date: ""
+engine: knitr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 7,
+  fig.height = 4.5
+)
+set.seed(594709947L)
+```
+
+## Introduction
+
+Rotavirus is a leading cause of severe gastroenteritis in young children worldwide. In Germany, rotavirus surveillance data show strong **seasonal forcing** with annual winter peaks, a pattern driven by environmental factors and host behavior.
+
+This case study demonstrates fitting a complex epidemic model to real-world surveillance data using **iterated filtering** (MIF2). The material is adapted from the book chapter *"Iterated filtering methods for Markov process epidemic models"* by Theresa Stocks (Handbook of Infectious Disease Data Analysis, Chapman & Hall/CRC).
+
+We will cover:
+
+1. Building an **SIRS model** with seasonal forcing, extra-demographic stochasticity (gamma white noise), and negative binomial observations.
+2. Fitting the model using **MIF2** with a global search from random starting points.
+3. Assessing model fit with **simulation envelopes** at the MLE.
+
+## Data
+
+We use 416 weeks (approximately 8 years) of simulated rotavirus surveillance data for German children aged 0--4 years.
+
+```{r}
+library(tidyverse)
+library(pomp)
+```
+
+```{r}
+dat <- read_csv("../data/rota_study.csv", show_col_types = FALSE)
+dat
+```
+
+```{r}
+dat |>
+  ggplot(aes(x = time, y = cases1)) +
+  geom_line(color = "steelblue") +
+  labs(
+    x = "Time (weeks)",
+    y = "Weekly new cases",
+    title = "Rotavirus in German Children (0-4 years)"
+  ) +
+  theme_bw()
+```
+
+The data show clear **annual seasonality** with winter peaks reaching 30,000--60,000 cases per week and summer troughs near 1,000.
+
+## Model
+
+### SIRS with Seasonal Forcing
+
+We use a stochastic SIRS model that includes:
+
+- **Seasonal cosine forcing** on the transmission rate:
+$$\beta(t) = \beta_1 \left(1 + \beta_{11} \cos\!\left(\frac{2\pi}{52} t + \varphi\right)\right)$$
+- **Gamma white noise** on the force of infection for extra-demographic stochasticity:
+$$dW \sim \text{Gamma}(dt/\sigma^2,\ \sigma^2)$$
+- **Demographic turnover**: Poisson births at rate $\mu N$, deaths from each compartment at rate $\mu$.
+- **Waning immunity**: $R \to S$ at rate $\omega$.
+- **Accumulator variable** $H$ for new infections per observation interval.
+
+The state vector is $(S, I, R, H)$.
+
+### Fixed Parameters
+
+```{r}
+N_pop <- 82372825 * (5 / 78.9)  # German children 0-4
+params_fixed <- c(gamma = 1, mu = 1/(5*52), N = N_pop, omega = 1/(1*52))
+cat(sprintf("Population (children 0-4): N = %d\n", round(N_pop)))
+```
+
+### Stochastic Process
+
+```{r}
+sir_step <- Csnippet("
+  double rate[7];
+  double dN[7];
+  double Beta1;
+  double dW;
+
+  // Extra-demographic stochasticity via gamma white noise
+  dW = rgammawn(sigma, dt);
+
+  // Seasonal transmission rate
+  Beta1 = beta1 * (1 + beta11 * cos(M_2PI/52 * t + phi));
+
+  rate[0] = mu * N;           // births
+  rate[1] = Beta1 * I/N * dW/dt; // infection (with noise)
+  rate[2] = mu;               // S death
+  rate[3] = gamma;            // recovery
+  rate[4] = mu;               // I death
+  rate[5] = omega;            // waning immunity
+  rate[6] = mu;               // R death
+
+  dN[0] = rpois(rate[0] * dt);  // Poisson births
+  reulermultinom(2, S, &rate[1], dt, &dN[1]); // S -> I, S -> death
+  reulermultinom(2, I, &rate[3], dt, &dN[3]); // I -> R, I -> death
+  reulermultinom(2, R, &rate[5], dt, &dN[5]); // R -> S, R -> death
+
+  S += dN[0] - dN[1] - dN[2] + dN[5];
+  I += dN[1] - dN[3] - dN[4];
+  R += dN[3] - dN[6] - dN[5];
+  H += dN[1];
+")
+```
+
+### Deterministic Skeleton
+
+```{r}
+sir_skel <- Csnippet("
+  double Beta1;
+  Beta1 = beta1 * (1 + beta11 * cos(M_2PI/52 * t + phi));
+
+  DS = mu * N - Beta1 * S * I / N - mu * S + omega * R;
+  DI = Beta1 * S * I / N - gamma * I - mu * I;
+  DR = gamma * I - mu * R - omega * R;
+  DH = Beta1 * S * I / N;
+")
+```
+
+### Measurement Model
+
+Observed cases follow a **negative binomial** distribution with overdispersion parameter `od`:
+
+```{r}
+dmeas <- Csnippet("
+  if (ISNA(cases1)) {
+    lik = (give_log) ? 0 : 1;
+  } else {
+    lik = dnbinom_mu(cases1, 1/od, H, give_log);
+  }
+")
+
+rmeas <- Csnippet("
+  cases1 = rnbinom_mu(1/od, H);
+")
+```
+
+### Initial Conditions
+
+We use **equilibrium-based** initial conditions derived from the data. The mean weekly cases inform the initial number of infected, and the susceptible and recovered compartments are computed from steady-state equations:
+
+```{r}
+sir_rinit <- Csnippet("
+  I = nearbyint(y / (gamma + mu));
+  S = nearbyint((mu*N - (gamma+mu)*I + omega*(N*mu/mu - I)) / (mu + omega));
+  R = nearbyint(N*mu/mu - S - I);
+  H = 0;
+")
+```
+
+### POMP Object
+
+We prepend a row of `NA` at $t=0$ to handle the accumulator variable correctly, since the burn-in period (`t0 = -311`) is much earlier than the first data point:
+
+```{r}
+first_data <- dat$cases1[1]
+
+dat_pomp <- dat |>
+  rbind(data.frame(time = 0, cases1 = NA)) |>
+  arrange(time)
+
+params <- c(
+  beta1 = 1.0967, beta11 = 0.15, phi = 0.1,
+  params_fixed,
+  y = first_data, od = 0.1, sigma = 0.08
+)
+
+sir <- pomp(
+  data = dat_pomp,
+  times = "time",
+  t0 = 1 - 6*52,  # 6-year burn-in
+  rprocess = euler(sir_step, delta.t = 1/20),
+  skeleton = vectorfield(sir_skel),
+  rinit = sir_rinit,
+  dmeasure = dmeas,
+  rmeasure = rmeas,
+  accumvars = "H",
+  statenames = c("S", "I", "R", "H"),
+  paramnames = names(params),
+  partrans = parameter_trans(
+    log = c("beta1", "od", "sigma"),
+    logit = "beta11"
+  ),
+  params = params
+)
+```
+
+### Deterministic vs. Stochastic
+
+We compare the deterministic trajectory and a stochastic simulation to verify the model is correctly specified:
+
+```{r}
+sim_det <- trajectory(sir, format = "data.frame")
+sim_sto <- simulate(sir, format = "data.frame")
+
+ggplot() +
+  geom_line(data = sim_sto |> filter(time > 0),
+    aes(x = time, y = H), color = "steelblue", alpha = 0.7) +
+  geom_line(data = sim_det |> filter(time > 0),
+    aes(x = time, y = H), color = "red", linewidth = 0.8) +
+  labs(
+    x = "Time (weeks)",
+    y = "New infections (H)",
+    title = "Stochastic (blue) vs. Deterministic (red)"
+  ) +
+  theme_bw()
+```
+
+## MIF2 Global Search
+
+### Setup
+
+We perform a global search from 20 random starting points drawn from a hypercube over plausible parameter ranges:
+
+```{r}
+sir_box <- rbind(
+  beta1 = c(0.9, 1.1),
+  beta11 = c(0.13, 0.17),
+  phi = c(0.01, 0.3),
+  od = c(0.001, 0.3),
+  sigma = c(0.001, 0.1)
+)
+
+sir_fixed_params <- c(params_fixed, y = first_data)
+```
+
+The following code shows how the MIF2 search was performed (not evaluated here):
+
+```{r eval=FALSE}
+library(foreach)
+library(doParallel)
+registerDoParallel(cores = 20)
+
+mifs_global <- foreach(
+  i = 1:20, .packages = "pomp", .combine = c
+) %dopar% {
+  mif2(
+    sir,
+    Np = 5000,
+    Nmif = 200,
+    cooling.type = "geometric",
+    cooling.fraction.50 = 0.5,
+    rw.sd = rw.sd(beta1 = 0.01, beta11 = 0.01, phi = 0.01, od = 0.01, sigma = 0.01),
+    params = c(
+      apply(sir_box, 1, function(x) runif(1, x[1], x[2])),
+      sir_fixed_params
+    )
+  )
+}
+```
+
+### Convergence Diagnostics
+
+```{r}
+traces <- read_csv("../data/rota_mif_traces.csv", show_col_types = FALSE)
+```
+
+```{r fig.height=8}
+traces |>
+  filter(iteration > 0) |>
+  select(iteration, start, loglik, beta1, beta11, phi, od, sigma) |>
+  pivot_longer(
+    cols = c(loglik, beta1, beta11, phi, od, sigma),
+    names_to = "variable", values_to = "value"
+  ) |>
+  mutate(variable = factor(variable,
+    levels = c("loglik", "beta1", "beta11", "phi", "od", "sigma"))) |>
+  ggplot(aes(x = iteration, y = value, group = start, color = factor(start))) +
+  geom_line(alpha = 0.5) +
+  facet_wrap(~variable, scales = "free_y", ncol = 2) +
+  guides(color = "none") +
+  labs(x = "MIF2 Iteration", y = "") +
+  theme_bw()
+```
+
+The parameters converge to a consistent region across all 20 starts.
+
+### Likelihood Evaluation
+
+```{r}
+mle_results <- read_csv("../data/rota_mle.csv", show_col_types = FALSE)
+mle_results |>
+  arrange(desc(logLik)) |>
+  select(logLik, logLik_se, beta1, beta11, phi, od, sigma) |>
+  head(10)
+```
+
+```{r}
+best <- mle_results |> filter(logLik == max(logLik))
+cat(sprintf(
+  "MLE: beta1=%.4f, beta11=%.4f, phi=%.4f, od=%.4f, sigma=%.4f\nlogLik=%.2f (SE=%.4f)\n",
+  best$beta1, best$beta11, best$phi, best$od, best$sigma,
+  best$logLik, best$logLik_se
+))
+```
+
+For comparison, the true parameters used to generate the data were:
+$\beta_1 = 1.0967$, $\beta_{11} = 0.15$, $\varphi = 0.1$, $\text{od} = 0.1$, $\sigma = 0.08$.
+
+## Simulations at the MLE
+
+To assess model fit, we simulate 100 trajectories at the MLE and compare prediction intervals to the observed data:
+
+```{r}
+coef(sir) <- unlist(best[, names(params)])
+```
+
+```{r}
+sims <- simulate(sir, nsim = 100, format = "data.frame")
+```
+
+```{r}
+sim_quantiles <- sims |>
+  filter(time > 0) |>
+  group_by(time) |>
+  summarize(
+    lower = quantile(cases1, 0.025, na.rm = TRUE),
+    median = quantile(cases1, 0.5, na.rm = TRUE),
+    upper = quantile(cases1, 0.975, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+
+```{r}
+ggplot() +
+  geom_ribbon(
+    data = sim_quantiles,
+    aes(x = time, ymin = lower, ymax = upper),
+    fill = "steelblue", alpha = 0.3
+  ) +
+  geom_line(
+    data = sim_quantiles,
+    aes(x = time, y = median),
+    color = "steelblue", linewidth = 0.5
+  ) +
+  geom_line(
+    data = dat,
+    aes(x = time, y = cases1),
+    color = "black", linewidth = 0.4
+  ) +
+  labs(
+    x = "Time (weeks)",
+    y = "Weekly new cases",
+    title = "Simulations at MLE: 95% PI (blue) vs. Data (black)"
+  ) +
+  theme_bw()
+```
+
+The 95% prediction interval from the model captures the observed seasonal dynamics well, including the amplitude of the peaks and the inter-annual variability.
+
+## Summary
+
+| Function / Component | Description |
+|---|---|
+| `Csnippet()` | Compiled C code for model components |
+| `euler()` | Euler method process plugin |
+| `vectorfield()` | Deterministic ODE skeleton |
+| `rgammawn()` | Gamma white noise for extra-demographic stochasticity |
+| `reulermultinom()` | Euler-multinomial transition draws |
+| `dnbinom_mu()` / `rnbinom_mu()` | Negative binomial measurement model |
+| `mif2()` | Iterated filtering for maximum likelihood |
+| `pfilter()` | Particle filter for likelihood evaluation |
+| `trajectory()` | Solve deterministic skeleton |
+| `simulate()` | Forward stochastic simulation |
+
+## Exercises
+
+**Exercise 1 (Particle filter).**
+Use `pfilter()` to evaluate the log-likelihood at the MLE with $N_p = 5000$ particles. Repeat 10 times and compute the log-mean-exp estimate and its standard error. Compare with the value reported in the MIF2 evaluation table.
+
+**Exercise 2 (Waning immunity).**
+The model assumes an average duration of immunity of 1 year ($\omega = 1/52$). Investigate how this assumption affects the results. Try $\omega = 1/26$ (6 months) and $\omega = 1/104$ (2 years). How does the log-likelihood change?
+
+**Exercise 3 (Poisson measurement).**
+Replace the negative binomial measurement model with a Poisson ($\text{od} \to 0$). How does this affect the MLE and log-likelihood? Is the data consistent with Poisson variability?
+
+**Exercise 4 (Longer burn-in).**
+The model uses a 6-year burn-in (`t0 = 1 - 6*52`). Investigate whether the results are sensitive to this choice. Try `t0 = 1 - 3*52` (3 years) and `t0 = 1 - 10*52` (10 years).
+
+**Exercise 5 (Profile likelihood).**
+Construct a profile likelihood for the seasonal amplitude parameter $\beta_{11}$. Fix $\beta_{11}$ on a grid from 0.05 to 0.3 and optimize over the remaining parameters at each grid point. Compute the MCAP confidence interval.
+
+---
+
+## Benchmarks
+
+```{r}
+#| label: benchmarks
+#| message: false
+library(microbenchmark)
+
+mb <- microbenchmark(
+  simulate = simulate(sir, nsim = 1),
+  pfilter = pfilter(sir, Np = 1000),
+  times = 5
+)
+print(mb)
+
+bench_df <- data.frame(
+  operation = c("simulate", "pfilter (Np=1000)"),
+  median_ms = summary(mb)$median,
+  mean_ms = summary(mb)$mean,
+  min_ms = summary(mb)$min,
+  language = c("R", "R")
+)
+```
+
+## Julia vs R Comparison
+
+```{r}
+#| label: comparison
+#| message: false
+julia_bench <- tryCatch(
+  read.csv("../results/10_benchmarks.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_bench)) {
+  comparison <- rbind(julia_bench, bench_df)
+  cat("### Timing Comparison\n\n")
+  print(knitr::kable(comparison, digits = 2))
+} else {
+  cat("Julia benchmark results not yet available.\n")
+  cat("Run the Julia vignette first to generate results/10_benchmarks.csv\n")
+}
+```
+
+```{r}
+#| label: loglik-comparison
+#| message: false
+julia_ll <- tryCatch(
+  read.csv("../results/10_loglik.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_ll)) {
+  cat("\n### Log-likelihood Comparison\n\n")
+  print(julia_ll)
+} else {
+  cat("Julia log-likelihood results not yet available.\n")
+}
+```

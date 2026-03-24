@@ -1,0 +1,74 @@
+project:
+  type: website
+  output-dir: _output
+  render:
+    - index.qmd
+    - "*/[0-9]*.qmd"
+    - "*/R/[0-9]*.qmd"
+
+website:
+  title: "PartiallyObservedMarkovProcesses.jl Vignettes"
+  navbar:
+    left:
+      - text: "Julia"
+        menu:
+          - href: 01_getting_started/01_getting_started.qmd
+            text: "1. Getting Started"
+          - href: 02_simulation/02_simulation.qmd
+            text: "2. Stochastic Simulation"
+          - href: 03_particle_filter/03_particle_filter.qmd
+            text: "3. Particle Filtering"
+          - href: 04_mif2/04_mif2.qmd
+            text: "4. Iterated Filtering (MIF2)"
+          - href: 05_bayesian/05_bayesian.qmd
+            text: "5. Bayesian Inference"
+          - href: 06_advanced/06_advanced.qmd
+            text: "6. Advanced Methods"
+          - href: 07_ebola/07_ebola.qmd
+            text: "7. Case Study: Ebola"
+          - href: 08_measles/08_measles.qmd
+            text: "8. Case Study: Measles"
+          - href: 09_sir/09_sir.qmd
+            text: "9. Case Study: SIR"
+          - href: 10_rotavirus/10_rotavirus.qmd
+            text: "10. Case Study: Rotavirus"
+          - href: 11_pertussis/11_pertussis.qmd
+            text: "11. Case Study: Pertussis"
+      - text: "R"
+        menu:
+          - href: 01_getting_started/R/01_getting_started.qmd
+            text: "1. Getting Started"
+          - href: 02_simulation/R/02_simulation.qmd
+            text: "2. Stochastic Simulation"
+          - href: 03_particle_filter/R/03_particle_filter.qmd
+            text: "3. Particle Filtering"
+          - href: 04_mif2/R/04_mif2.qmd
+            text: "4. Iterated Filtering (MIF2)"
+          - href: 05_bayesian/R/05_bayesian.qmd
+            text: "5. Bayesian Inference"
+          - href: 06_advanced/R/06_advanced.qmd
+            text: "6. Advanced Methods"
+          - href: 07_ebola/R/07_ebola.qmd
+            text: "7. Case Study: Ebola"
+          - href: 08_measles/R/08_measles.qmd
+            text: "8. Case Study: Measles"
+          - href: 09_sir/R/09_sir.qmd
+            text: "9. Case Study: SIR"
+          - href: 10_rotavirus/R/10_rotavirus.qmd
+            text: "10. Case Study: Rotavirus"
+          - href: 11_pertussis/R/11_pertussis.qmd
+            text: "11. Case Study: Pertussis"
+
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+    theme: cosmo
+    embed-resources: true
+  gfm:
+    toc: true
+  pdf:
+    toc: true

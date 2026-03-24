@@ -1,0 +1,96 @@
+---
+title: "PartiallyObservedMarkovProcesses.jl — Vignettes"
+subtitle: "A Julia port of R's pomp package for inference on partially observed Markov processes"
+---
+
+## Overview
+
+These vignettes provide a progressive introduction to statistical inference
+for **Partially Observed Markov Processes** (POMP models, also known as
+state-space models or hidden Markov models) using the Julia package
+`PartiallyObservedMarkovProcesses.jl`.
+
+Each vignette is available in **two parallel versions** — one in Julia and one
+in R — so that users familiar with the R `pomp` package can see the direct
+correspondence between the two implementations.
+
+The vignettes are based on the
+[SBIED](https://kingaa.github.io/sbied/) (Simulation-Based Inference for
+Epidemiological Dynamics) short course by Aaron A. King and Edward L. Ionides.
+
+## Vignettes
+
+| # | Topic | Julia | R |
+|---|-------|-------|---|
+| 1 | **Getting Started** — Building POMP models, simulation, data extraction | [Julia](01_getting_started/01_getting_started.qmd) | [R](01_getting_started/R/01_getting_started.qmd) |
+| 2 | **Stochastic Simulation** — SIR models, Euler method, process plugins | [Julia](02_simulation/02_simulation.qmd) | [R](02_simulation/R/02_simulation.qmd) |
+| 3 | **Particle Filtering** — Likelihood estimation, ESS, Monte Carlo variability | [Julia](03_particle_filter/03_particle_filter.qmd) | [R](03_particle_filter/R/03_particle_filter.qmd) |
+| 4 | **Iterated Filtering (MIF2)** — Maximum likelihood, convergence, global search | [Julia](04_mif2/04_mif2.qmd) | [R](04_mif2/R/04_mif2.qmd) |
+| 5 | **Bayesian Inference** — PMCMC, BSMC2, ABC | [Julia](05_bayesian/05_bayesian.qmd) | [R](05_bayesian/R/05_bayesian.qmd) |
+| 6 | **Advanced Methods** — Probes, trajectory matching, EnKF/EAKF, wpfilter | [Julia](06_advanced/06_advanced.qmd) | [R](06_advanced/R/06_advanced.qmd) |
+| 7 | **Case Study: Ebola** — SEIR forecasting, profile likelihood, model criticism | [Julia](07_ebola/07_ebola.qmd) | [R](07_ebola/R/07_ebola.qmd) |
+| 8 | **Case Study: Measles** — Seasonality, covariates, He et al. 2010 | [Julia](08_measles/08_measles.qmd) | [R](08_measles/R/08_measles.qmd) |
+| 9 | **Case Study: SIR** — MIF2, profile likelihood, MCAP | [Julia](09_sir/09_sir.qmd) | [R](09_sir/R/09_sir.qmd) |
+| 10 | **Case Study: Rotavirus** — Seasonal SIRS, MIF2 global search | [Julia](10_rotavirus/10_rotavirus.qmd) | [R](10_rotavirus/R/10_rotavirus.qmd) |
+| 11 | **Case Study: Pertussis** — Age-structured VSEIR2, vaccination, model comparison | [Julia](11_pertussis/11_pertussis.qmd) | [R](11_pertussis/R/11_pertussis.qmd) |
+
+## Prerequisites
+
+### Julia
+
+```bash
+using Pkg
+Pkg.add("PartiallyObservedMarkovProcesses")
+```
+
+You will also need:
+
+- `DataFrames.jl` — for data manipulation
+- `Plots.jl` — for visualization
+- `Distributions.jl` — for probability distributions (Bayesian vignette)
+- `Statistics` (stdlib) — for `mean`, `std`, etc.
+
+### R
+
+```r
+install.packages("pomp")
+install.packages("tidyverse")
+```
+
+## Models Used
+
+The vignettes primarily use two models:
+
+1. **Gompertz population model** — A discrete-time stochastic growth model
+   fitted to *Parus major* (Great Tit) census data from Wytham Wood,
+   Oxfordshire (McCleery & Perrins, 1991).
+
+2. **SIR epidemic model** — A continuous-time stochastic
+   Susceptible-Infected-Recovered model simulated via the Euler method
+   with binomial transitions and negative binomial observations.
+
+Additional models (Rosenzweig-MacArthur predator-prey, Brownian motion)
+appear in the advanced vignette.
+
+The case study vignettes introduce two more complex models:
+
+3. **Ebola SEIR model** — A stochastic SEIR model with gamma-distributed latent
+   period (linear chain trick) fitted to 2014 West Africa outbreak data.
+
+4. **Measles SEIR model** — A complex SEIR model with term-time seasonality,
+   cohort effects, extra-demographic stochasticity, and time-varying covariates,
+   fitted to London measles data 1950--1963 (He, Ionides, & King, 2010).
+
+5. **SIR with iterated filtering** — A simple SIR model fitted to simulated
+   outbreak data using MIF2, with profile likelihoods and MCAP confidence
+   intervals (Stocks, 2018).
+
+6. **Rotavirus SIRS model** — A seasonal SIRS model with cosine forcing,
+   gamma white noise, and negative binomial observations, fitted to German
+   rotavirus surveillance data (Stocks, 2018).
+
+7. **Pertussis VSEIR2 model** — An age-structured model with 17 age groups,
+   vaccination dynamics (primary course + preschool booster), waning and leaky
+   vaccine immunity, seasonal forcing via B-splines, and negative binomial
+   observations, fitted to Massachusetts pertussis data 1990--2005
+   (Domenech de Cellès et al., 2018).

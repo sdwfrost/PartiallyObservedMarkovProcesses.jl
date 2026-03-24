@@ -1,0 +1,539 @@
+---
+title: "Getting Started with POMP Models in Julia"
+author: "PartiallyObservedMarkovProcesses.jl"
+date: today
+engine: julia
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+## What is a POMP Model?
+
+A **Partially Observed Markov Process** (POMP) — also called a state-space model or
+hidden Markov model — is a statistical framework for modeling systems where the
+underlying dynamics are hidden and only imperfectly measured.
+
+A POMP model has two layers:
+
+1. **The process model** describes the latent (hidden) state $X_t$ evolving through
+   time according to a Markov process:
+   $$X_t \mid X_{t-1} \sim f_{X}(x_t \mid x_{t-1}; \theta)$$
+
+2. **The measurement model** describes how observations $Y_t$ are generated from the
+   latent state at each time point:
+   $$Y_t \mid X_t \sim f_{Y}(y_t \mid x_t; \theta)$$
+
+The key challenge: we observe $Y_t$ but not $X_t$, and we want to learn about
+both the hidden states and the parameters $\theta$.
+
+**`PartiallyObservedMarkovProcesses.jl`** provides a unified interface for specifying
+and working with POMP models: simulating trajectories, filtering, and performing
+statistical inference.
+
+---
+
+## The Gompertz Population Model
+
+We introduce POMP concepts using a classic example: the **Gompertz model** for
+population dynamics. This model describes how a wildlife population fluctuates
+around a carrying capacity.
+
+### The Model Equations
+
+**State process** (year-to-year population dynamics):
+$$X_t = X_{t-1}^S \cdot K^{1-S} \cdot \varepsilon_t$$
+
+where:
+
+- $X_t$ is the true population size at year $t$
+- $K$ is the carrying capacity (equilibrium population)
+- $S = e^{-r}$ is the strength of density dependence ($r > 0$ is the growth rate)
+- $\varepsilon_t \sim \mathrm{LogNormal}(0, \sigma_p)$ is multiplicative process noise
+
+When $X_{t-1} < K$, the population tends to grow; when $X_{t-1} > K$, it tends
+to shrink. The noise $\varepsilon_t$ captures environmental stochasticity.
+
+**Measurement model** (observation of the true population):
+$$\mathrm{pop}_t \sim \mathrm{LogNormal}(\log X_t, \sigma_m)$$
+
+where $\mathrm{pop}_t$ is the observed census count and $\sigma_m$ is measurement
+error.
+
+**Parameters:**
+
+| Parameter | Meaning                            |
+|-----------|------------------------------------|
+| $r$       | intrinsic growth rate              |
+| $K$       | carrying capacity                  |
+| $\sigma_p$ | process noise standard deviation  |
+| $\sigma_m$ | measurement noise standard deviation |
+| $X_0$     | initial population size            |
+
+### The Data: *Parus major* (Great Tit)
+
+The dataset contains annual census counts of great tits (*Parus major*) in
+Wytham Wood, Oxfordshire, UK, from 1960 to 1986 (27 observations).
+
+---
+
+## Setup
+
+Load the package and its example models:
+
+```{julia}
+using PartiallyObservedMarkovProcesses
+using PartiallyObservedMarkovProcesses.Examples
+using DataFrames
+using Random
+```
+
+---
+
+## The Pre-built Gompertz Example
+
+The simplest way to start is with the pre-built `gompertz()` example, which
+packages the *Parus major* data together with the Gompertz model components.
+
+```{julia}
+P = gompertz()
+```
+
+The `PompObject` is a container holding:
+
+- the observation data (`obs`)
+- the time vector (`times`)
+- the model components (`rinit`, `rprocess`, `rmeasure`, `logdmeasure`)
+- optionally, stored states and parameters
+
+### Inspecting the Data
+
+```{julia}
+# The Parus major dataset used in this model
+parus_data
+```
+
+```{julia}
+# The observation times stored in the PompObject
+times(P)
+```
+
+```{julia}
+# The zero time (one step before first observation)
+timezero(P)
+```
+
+```{julia}
+# The observations stored inside the PompObject (as a vector of NamedTuples)
+obs(P)
+```
+
+---
+
+## Building a POMP from Scratch
+
+Understanding how to build a `PompObject` from scratch gives full control over
+every model component. We will replicate the `gompertz()` example step by step.
+
+```{julia}
+using Distributions: LogNormal, logpdf
+
+P_scratch = pomp(
+    parus_data,          # a DataFrame with columns :year and :pop
+    t0 = 1960,           # zero-time: one year before first observation
+    times = :year,       # which column holds the observation times
+
+    # --- Initial state simulator ---
+    # Called once at t0 to draw X₀.
+    # Arguments: any parameters (via keyword splatting); returns a NamedTuple.
+    rinit = function (; X₀, _...)
+        (; X = X₀)
+    end,
+
+    # --- Process model simulator ---
+    # Wrapped in discrete_time() to advance one step at a time.
+    # Arguments: current time t, current state X, parameters; returns new state.
+    rprocess = discrete_time(
+        function (; t, X, σₚ, r, K, _...)
+            s = exp(-r)
+            d = LogNormal(s * log(X) + (1 - s) * log(K), σₚ)
+            (; X = rand(d))
+        end,
+        dt = 1
+    ),
+
+    # --- Measurement model simulator ---
+    # Arguments: current state X, parameters; returns a NamedTuple of observables.
+    rmeasure = function (; X, σₘ, _...)
+        d = LogNormal(log(X), σₘ)
+        (; pop = rand(d))
+    end,
+
+    # --- Log density of the measurement model ---
+    # Arguments: observed value pop, current state X, parameters; returns a scalar.
+    logdmeasure = function (; pop, X, σₘ, _...)
+        logpdf(LogNormal(log(X), σₘ), pop)
+    end
+)
+```
+
+### Key Design Patterns
+
+Several Julia idioms are used throughout the model components:
+
+- **Keyword splatting (`; X₀, _...`)**: each component function receives all
+  state variables and parameters as keyword arguments. The `_...` absorbs any
+  extras so components stay decoupled.
+- **NamedTuple returns**: functions return `(; X = ...)` syntax — these are
+  NamedTuples that the framework uses to match variables by name.
+- **`discrete_time(stepfun; dt=1)`**: a plugin that calls `stepfun` repeatedly
+  to advance the state from one observation time to the next. For models with
+  continuous time, use `euler(stepfun; dt=...)` instead.
+
+---
+
+## Specifying Parameters
+
+Parameters are passed as a `NamedTuple`. This approach keeps parameters
+self-documenting and type-stable:
+
+```{julia}
+p = (r = 4.5, K = 210.0, σₚ = 0.7, σₘ = 0.1, X₀ = 150.0)
+```
+
+Parameter names must match the keyword argument names in the model component
+functions. Order does not matter — matching is by name.
+
+---
+
+## Simulation
+
+The `simulate` function runs the full model forward in time: it calls `rinit`
+to draw the initial state, then calls `rprocess` to propagate through time, and
+finally calls `rmeasure` to generate observations at each time point.
+
+### Running a Single Simulation
+
+```{julia}
+Random.seed!(42)
+
+# simulate returns a matrix of PompObjects indexed by [param_set, replicate]
+Q_single = simulate(P; params = p, nsim = 1)
+Q_single[1]
+```
+
+### Running Multiple Simulations
+
+Running multiple simulations (`nsim > 1`) generates an ensemble of plausible
+trajectories under the model. This is useful for checking whether the model
+can reproduce the observed data patterns.
+
+```{julia}
+Random.seed!(42)
+Q = simulate(P; params = p, nsim = 9)
+println("Returned a $(size(Q)) array of PompObjects")
+```
+
+Each element of `Q` is a fully populated `PompObject` containing the simulated
+states and observations for one replicate.
+
+---
+
+## Extracting Simulation Results
+
+### Accessing Individual Simulations
+
+```{julia}
+# The simulated observations from the first replicate
+obs(Q[1])
+```
+
+```{julia}
+# The simulated latent states from the first replicate
+states(Q[1])
+```
+
+```{julia}
+# The parameters stored in the first replicate
+coef(Q[1])
+```
+
+### Converting to DataFrames with `melt`
+
+The `melt` function converts a `PompObject` (or array thereof) into a
+long-format `DataFrame`, which is convenient for plotting and analysis.
+
+```{julia}
+# Convert a single simulation to a DataFrame
+sim1_df = melt(Q[1])
+first(sim1_df, 5)
+```
+
+```{julia}
+# Convert all simulations to a single long DataFrame
+# The second argument names the dimension indices
+# Here: :rep labels which replicate (1..9)
+sims_df = melt(vec(Q), :rep)
+first(sims_df, 5)
+```
+
+```{julia}
+# The original data can be melted too (for comparison)
+data_df = melt(P, rep = 0)
+first(data_df, 5)
+```
+
+---
+
+## Plotting Simulations vs. Data
+
+We combine the simulated trajectories with the original data and plot them
+together to assess model fit visually.
+
+```{julia}
+#| label: fig-gompertz-sims
+#| fig-cap: "Nine simulated trajectories from the Gompertz model (coloured lines) overlaid on the observed Parus major census data (black points). Both states (X, solid) and observations (pop, dashed) are shown on a square-root scale."
+
+using TidierPlots
+
+# Separate simulation rows from data rows (matching the R vignette pattern)
+sim_rows = filter(row -> row.rep != 0, sims_df)
+sim_rows[!, :rep_str] = string.(sim_rows.rep)
+
+ggplot() +
+    # Simulated latent states X (solid coloured lines)
+    geom_line(
+        sim_rows,
+        aes(x = :year, y = :X, group = :rep_str, color = :rep_str),
+        alpha = 0.6, linewidth = 0.7
+    ) +
+    # Simulated observations pop (dashed coloured lines)
+    geom_line(
+        sim_rows,
+        aes(x = :year, y = :pop, group = :rep_str, color = :rep_str),
+        linetype = :dash, alpha = 0.4, linewidth = 0.5
+    ) +
+    # Observed data (black filled circles)
+    geom_point(
+        data_df,
+        aes(x = :year, y = :pop),
+        size = 2.5, color = :black
+    ) +
+    scale_y_sqrt() +
+    guides(color = "none") +
+    labs(
+        title = "Gompertz model: simulations vs. data",
+        x = "Year",
+        y = "Population (sqrt scale)"
+    ) +
+    theme_minimal()
+```
+
+---
+
+## Extracting Model Information
+
+### Parameters
+
+```{julia}
+# Parameters stored in a PompObject (set during simulation)
+coef(Q[1])
+```
+
+```{julia}
+# Extract a specific parameter by name
+coef(Q[1], :K)
+```
+
+```{julia}
+# Parameters from all replicates (returns a vector of NamedTuples)
+coef(Q)
+```
+
+### States and Observations
+
+```{julia}
+# Latent state vector for one replicate (vector of NamedTuples)
+states(Q[1])
+```
+
+```{julia}
+# Stack states across all replicates into a 3D array
+# Dimensions: [time, param_set, replicate]
+X_all = states(Q)
+println("Shape of stacked states array: $(size(X_all))")
+X_all[1:3, 1, :]
+```
+
+```{julia}
+# Similarly for observations
+Y_all = obs(Q)
+println("Shape of stacked observations array: $(size(Y_all))")
+```
+
+### Time Information
+
+```{julia}
+println("Observation times: $(times(P))")
+println("Zero time: $(timezero(P))")
+println("Number of time points: $(length(times(P)))")
+```
+
+---
+
+## Working with the Model Components Directly
+
+You can call the individual model components outside of `simulate`:
+
+```{julia}
+# Draw initial states (nsim replicates for 1 parameter set)
+x0 = rinit(P, params = p, nsim = 5)
+println("Initial states (5 draws): $(x0)")
+```
+
+```{julia}
+# Propagate forward from x0 over all time steps
+x = rprocess(P, x0 = x0, params = p)
+println("State array dimensions: $(size(x))  [times × param_sets × nsim]")
+println("State at time index 1, replicate 1: $(x[1, 1, 1])")
+```
+
+```{julia}
+# Simulate observations at each time step
+y = rmeasure(P, x = x, params = p)
+println("Observation array dimensions: $(size(y))")
+println("Observation at time index 1, replicate 1: $(y[1, 1, 1])")
+```
+
+```{julia}
+# Evaluate the log-likelihood of observations given states
+ell = logdmeasure(P, x = x, y = y, params = p)
+println("Log-likelihood array dimensions: $(size(ell))  [obs_times × x_param × x_rep × y_rep]")
+println("Total log-likelihood (summing over time, one combo): $(sum(ell[:, 1, 1, 1]))")
+```
+
+---
+
+## Modifying an Existing PompObject
+
+You can update specific components of an existing `PompObject` without
+rebuilding it from scratch. This is useful for trying different parameter
+values or swapping model components:
+
+```{julia}
+# Update the parameters stored inside P
+p_new = (r = 3.0, K = 180.0, σₚ = 0.5, σₘ = 0.15, X₀ = 140.0)
+P_new = pomp(P; params = p_new)
+coef(P_new)
+```
+
+```{julia}
+# Simulate with the updated model
+Q_new = simulate(P_new; nsim = 3)
+println("Simulated with new parameters: K = $(coef(Q_new[1]).K)")
+```
+
+---
+
+## Summary Table: Key Functions
+
+| Function | Purpose |
+|---|---|
+| `pomp(data; t0, times, rinit, rprocess, rmeasure, logdmeasure)` | Construct a PompObject |
+| `simulate(P; params, nsim)` | Simulate the model, returns array of PompObjects |
+| `rinit(P; params, nsim)` | Draw initial states |
+| `rprocess(P; x0, params)` | Simulate the state process |
+| `rmeasure(P; x, params)` | Simulate observations |
+| `logdmeasure(P; x, y, params)` | Evaluate log measurement density |
+| `obs(P)` | Extract observations |
+| `states(P)` | Extract latent states |
+| `coef(P)` | Extract stored parameters |
+| `times(P)` | Extract observation times |
+| `timezero(P)` | Extract t₀ |
+| `melt(P)` | Convert to long-format DataFrame |
+| `melt(vec(Q), :rep)` | Convert array of PompObjects to DataFrame |
+| `discrete_time(fn; dt)` | Process plugin for discrete-time models |
+| `euler(fn; dt)` | Process plugin for continuous-time (Euler) models |
+
+---
+
+## Exercises
+
+1. **Explore the equilibrium**: In the Gompertz model, the deterministic
+   equilibrium is $X^* = K$. Set $\sigma_p = 0$ (no process noise) and
+   simulate from several different starting values. Verify that all
+   trajectories converge to $K$.
+
+2. **Effect of the growth rate**: Simulate with `r = 0.5`, `r = 2.0`, and
+   `r = 8.0` (holding other parameters fixed at the defaults). How does the
+   strength of density regulation affect the trajectory shape?
+
+3. **Large measurement noise**: Set $\sigma_m = 1.0$ and simulate 9
+   replicates. Compare the spread of the observations to the spread of the
+   latent states. At what $\sigma_m$ do the observations become
+   essentially uninformative about $X_t$?
+
+4. **Build from a different dataset**: The `parus_data` DataFrame has columns
+   `year` and `pop`. Create a synthetic dataset of your own (e.g., using
+   `DataFrame(year = 2000:2020, pop = rand(LogNormal(log(100), 0.3), 21))`),
+   plug it into `pomp(...)`, and simulate from the Gompertz model. Do the
+   simulations look like your synthetic data?
+
+5. **Accessing specific time points**: Use `rmeasure(P, x = x[5:5, :, :],
+   params = p, times = times(P)[5:5])` to generate observations only at the
+   5th time point. What does the output structure look like?
+
+6. **Parameter extraction from an ensemble**: After calling
+   `Q = simulate(P; params = p, nsim = 20)`, use `coef(Q)` to retrieve
+   parameters from all replicates. Since all replicates share the same
+   parameters here, what do you get? How would this change if you passed a
+   vector of different parameter sets to `simulate`?
+
+---
+
+## Benchmarks
+
+```{julia}
+#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+p = (r = 4.5, K = 210.0, σₚ = 0.7, σₘ = 0.1, X₀ = 150.0)
+
+b_sim = @benchmark simulate($P; nsim=1, params=$p) samples=10 evals=1
+
+bench_df = DataFrame(
+    operation = ["simulate"],
+    median_ms = [median(b_sim).time / 1e6],
+    mean_ms = [mean(b_sim).time / 1e6],
+    min_ms = [minimum(b_sim).time / 1e6],
+    language = ["Julia"]
+)
+CSV.write("results/01_benchmarks.csv", bench_df)
+```
+
+```{julia}
+#| label: save-results
+#| output: false
+# Save simulation summary for cross-language comparison
+sim_summary = let
+    Q_sum = simulate(P; params = p, nsim = 20)
+    all_df = melt(vec(Q_sum), :rep)
+    combine(groupby(all_df, :year),
+        :X => mean => :X_mean,
+        :X => std => :X_std,
+        :pop => mean => :pop_mean,
+        :pop => std => :pop_std
+    )
+end
+CSV.write("results/01_simulate_summary.csv", sim_summary)
+```

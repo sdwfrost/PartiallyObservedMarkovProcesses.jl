@@ -1,0 +1,3 @@
+operation,median_ms,mean_ms,min_ms,language
+simulate,0.064979,0.0761125,0.038334,Julia
+pfilter (Np=1000),78.871083,78.6205,77.802625,Julia

@@ -1,0 +1,4 @@
+parameter,value,language
+Beta,1.0,Julia
+gamma,0.5,Julia
+N,10000,Julia

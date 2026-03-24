@@ -1,0 +1,573 @@
+---
+title: "Maximum Likelihood via Iterated Filtering (MIF2)"
+subtitle: "PartiallyObservedMarkovProcesses.jl"
+author: ""
+date: last-modified
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+engine: julia
+---
+
+## Introduction
+
+Particle filtering (the bootstrap particle filter) computes an unbiased,
+non-negative estimate of the likelihood for a given parameter vector.
+However, maximizing the likelihood over the parameter space requires
+an algorithm that can guide the search toward regions of high likelihood.
+
+**Iterated Filtering (IF2)**, implemented in `mif2`, is a sequential
+Monte Carlo algorithm for maximum likelihood estimation of POMP models
+[@Ionides2015].
+The key idea is to augment the state with a cloud of parameter particles
+that are perturbed at each time step by small random-walk perturbations.
+As the algorithm iterates, the perturbation magnitude is gradually reduced
+(the *cooling schedule*), and the parameter cloud converges toward the MLE.
+
+### The MIF2 Algorithm
+
+Each iteration $m = 1, \ldots, M$ of IF2 proceeds as follows:
+
+1. **Perturb** the current parameter estimate $\hat\theta^{m-1}$ to form
+   $J$ particles $\{\Theta^m_{0,j}\}_{j=1}^J$ on the *estimation scale*:
+   $$\Theta^m_{0,j} = \hat\theta^{m-1} + \sigma_m \, \epsilon_{0,j}, \qquad \epsilon_{0,j} \sim \mathcal{N}(0, V)$$
+
+2. **Filter** forward: at each observation time $t_n$, perturb parameter
+   particles, advance state particles with `rprocess`, weight by the
+   measurement density, and resample:
+   $$\Theta^m_{n,j} = \Theta^m_{n-1,\sigma(j)} + \sigma_{m,n} \, \epsilon_{n,j}$$
+
+3. **Update** the parameter estimate as the weighted average of
+   $\{\Theta^m_{N,j}\}$ at the final observation time:
+   $$\hat\theta^m = \sum_{j=1}^J w_{N,j} \, \Theta^m_{N,j}$$
+
+4. **Cool**: reduce perturbation sizes for the next iteration.
+
+After $M$ iterations the parameter estimate $\hat\theta^M$ is close to
+the MLE, provided the cooling schedule has driven $\sigma_M$ close to zero.
+
+### Cooling Schedules
+
+Two cooling schedules are supported, both parameterized by
+`cooling_fraction` $\alpha_{50}$: the fraction of the initial perturbation
+SD remaining after 50 MIF2 iterations.
+
+**Geometric cooling** (default):
+$$\sigma_m = \alpha_{50}^{m/50}$$
+
+**Hyperbolic cooling**:
+$$\sigma_m = \frac{1 + c}{c + m}, \qquad c = \frac{50\,N\,\alpha_{50} - 1}{1 - \alpha_{50}}$$
+
+where $N$ is the number of observation times.
+Geometric cooling reduces the perturbation size exponentially fast;
+hyperbolic cooling reduces it more slowly at first, then faster later.
+
+## Setup
+
+```{julia}
+#| label: setup
+using PartiallyObservedMarkovProcesses
+using PartiallyObservedMarkovProcesses.Examples
+import PartiallyObservedMarkovProcesses as POMP
+using Random
+using Statistics
+using DataFrames
+using TidierPlots
+
+Random.seed!(1234567890)
+```
+
+## The Gompertz Model
+
+We use the Gompertz population model as a running example.
+The state process is:
+$$X_t = X_{t-1}^S \, K^{1-S} \, \varepsilon_t, \qquad S = e^{-r},
+  \quad \varepsilon_t \sim \mathrm{LogNormal}(0, \sigma_p)$$
+
+Observations are log-normally distributed around the latent population size:
+$$\mathrm{pop}_t \sim \mathrm{LogNormal}(\log X_t, \sigma_m)$$
+
+Parameters:
+
+| Symbol | Description |
+|--------|-------------|
+| $r$    | Per-capita growth rate |
+| $K$    | Carrying capacity (equilibrium density) |
+| $\sigma_p$ | Process noise standard deviation |
+| $\sigma_m$ | Measurement noise standard deviation |
+| $X_0$  | Initial population size |
+
+### Simulate Data
+
+```{julia}
+#| label: simulate
+# Build a Gompertz object (with Parus major data)
+G = gompertz()
+
+# True parameters for simulation
+true_params = (r=0.1, K=200.0, σₚ=0.1, σₘ=0.1, X₀=150.0)
+
+# Simulate one realization
+sim = simulate(G; params=true_params, nsim=1)
+P_data = sim[1]
+
+# Inspect the data
+df_data = melt(P_data)
+println("Simulated $(nrow(df_data)) observations")
+first(df_data, 5)
+```
+
+```{julia}
+#| label: plot-data
+# Plot the simulated data
+df = melt(P_data)
+ggplot(df, aes(x=:year, y=:pop)) +
+    geom_point(size=3) +
+    labs(x="Year", y="Population", title="Simulated Gompertz data") +
+    theme_minimal()
+```
+
+## Parameter Transformations
+
+MIF2 perturbs parameters on an *estimation scale* where all parameters
+are real-valued and unconstrained.
+For the Gompertz model, all parameters are positive, so we use the
+**log transformation**: $\tilde\theta = \log\theta$.
+Perturbations of size $\sim 0.02$ on this scale correspond to roughly
+2% changes in the parameter values, which is a good default starting point.
+
+The `parameter_trans` function creates a composed transformation object.
+Passing it to `mif2` via the `partrans` argument ensures that
+perturbations are applied on the correct scale.
+
+```{julia}
+#| label: partrans
+pt = parameter_trans(log=(:r, :K, :σₚ, :σₘ, :X₀))
+```
+
+## Running MIF2
+
+We start from a parameter vector that is intentionally displaced from the
+true values to test whether MIF2 can recover the MLE.
+
+```{julia}
+#| label: starting-params
+starting_params = (r=0.2, K=300.0, σₚ=0.3, σₘ=0.2, X₀=100.0)
+```
+
+The key algorithmic settings are:
+
+- `Nmif`: number of MIF2 iterations (analogous to MCMC iterations)
+- `Np`: number of particles (determines the accuracy of the likelihood estimate at each step)
+- `rw_sd`: random-walk perturbation standard deviations, specified *per parameter* on the estimation scale
+- `cooling_type`: `:geometric` (default) or `:hyperbolic`
+- `cooling_fraction`: fraction of initial perturbation SD remaining after 50 iterations
+
+```{julia}
+#| label: mif2-run
+result = mif2(P_data;
+    Nmif=50,
+    Np=200,
+    rw_sd=rw_sd(r=0.02, K=0.02, σₚ=0.02),
+    cooling_type=:geometric,
+    cooling_fraction=0.05,
+    params=starting_params,
+    partrans=pt
+)
+println("Final log-likelihood: ", round(result.logLik, digits=2))
+println("Estimated parameters: ", coef(result))
+```
+
+## Convergence Diagnostics
+
+A key diagnostic for MIF2 is the *trace plot*: the evolution of
+each parameter estimate across iterations.
+Well-converged parameters should stabilize by the end of the run.
+
+The `traces` function returns a `DataFrame` with columns for each
+parameter and the log-likelihood at each iteration.
+The `melt` function provides an equivalent long-format DataFrame.
+
+```{julia}
+#| label: traces
+tr = traces(result)
+println("Trace DataFrame size: ", size(tr))
+first(tr, 5)
+```
+
+```{julia}
+#| label: trace-plots
+# Plot convergence of each parameter
+param_names = [:r, :K, :σₚ]
+# Build long-format DataFrame for traces
+trace_long = vcat([
+    DataFrame(iteration=tr.iteration, value=tr[!, p], parameter=String(p))
+    for p in param_names
+]...)
+# Build DataFrame for true values (horizontal reference lines)
+true_vals = DataFrame(
+    parameter=String.(param_names),
+    true_value=[true_params[p] for p in param_names]
+)
+ggplot(trace_long) +
+    geom_line(aes(x=:iteration, y=:value)) +
+    geom_hline(true_vals, aes(yintercept=:true_value), linetype=:dash, color="red") +
+    facet_wrap(:parameter, scales="free_y") +
+    labs(x="MIF2 iteration", y="Value") +
+    theme_minimal()
+```
+
+```{julia}
+#| label: loglik-trace
+# Log-likelihood trace
+ggplot(tr, aes(x=:iteration, y=:logLik)) +
+    geom_line() +
+    labs(x="MIF2 iteration", y="log likelihood",
+         title="Log-likelihood along MIF2 path") +
+    theme_minimal()
+```
+
+The log-likelihood shown in the traces is the *filtering log-likelihood*
+from the last particle filter pass within each MIF2 iteration.
+This is a *noisy* estimate; it is not monotone and should not be used
+directly as an MLE criterion.
+Instead, use `pfilter` to obtain a cleaner estimate at the converged
+parameter point (see below).
+
+## Evaluating the Likelihood at the MLE
+
+Once MIF2 has converged, we evaluate the likelihood at the estimated
+MLE using a standalone particle filter with more particles.
+Running multiple particle filters and averaging their likelihood estimates
+reduces Monte Carlo error.
+
+```{julia}
+#| label: eval-loglik
+# Run multiple particle filters at the estimated MLE
+n_pf = 10
+ll_evals = [loglik(pfilter(result; Np=5000)) for _ in 1:n_pf]
+ll_mean = mean(ll_evals)
+ll_se   = std(ll_evals) / sqrt(n_pf)
+println("Log-likelihood estimate: ", round(ll_mean, digits=3),
+        " ± ", round(ll_se, digits=3), " (SE)")
+```
+
+```{julia}
+#| label: extract-params
+# Extract the estimated parameters
+θ̂ = coef(result)
+println("Estimated parameters:")
+for (k, v) in pairs(θ̂)
+    println("  ", k, " = ", round(v, digits=4),
+            "  (true: ", true_params[k], ")")
+end
+```
+
+## Continuing MIF2
+
+If the traces have not fully converged, MIF2 can be continued from the
+current result simply by passing the `Mif2dPompObject` back to `mif2`.
+The combined traces are stored in the result, providing a complete
+history of the optimization.
+
+```{julia}
+#| label: continue-mif2
+result2 = mif2(result; Nmif=50)
+println("Total iterations after continuation: ", result2.Nmif)
+println("New log-likelihood: ", round(result2.logLik, digits=2))
+```
+
+```{julia}
+#| label: combined-traces
+tr2 = traces(result2)
+# Build long-format DataFrame for r and K traces
+trace_long2 = vcat(
+    DataFrame(iteration=tr2.iteration, value=tr2.r, parameter="r"),
+    DataFrame(iteration=tr2.iteration, value=tr2.K, parameter="K")
+)
+true_vals2 = DataFrame(
+    parameter=["r", "K"],
+    true_value=[true_params.r, true_params.K]
+)
+ggplot(trace_long2) +
+    geom_line(aes(x=:iteration, y=:value)) +
+    geom_hline(true_vals2, aes(yintercept=:true_value), linetype=:dash, color="red") +
+    facet_wrap(:parameter, scales="free_y") +
+    labs(x="MIF2 iteration", y="Value", title="Continued run") +
+    theme_minimal()
+```
+
+## The Cooling Schedule in Detail
+
+The effect of the cooling schedule is easiest to see by comparing
+geometric and hyperbolic cooling on the same run.
+
+```{julia}
+#| label: cooling-comparison
+# Geometric cooling
+res_geom = mif2(P_data;
+    Nmif=50, Np=200,
+    rw_sd=rw_sd(r=0.02, K=0.02, σₚ=0.02),
+    cooling_type=:geometric,
+    cooling_fraction=0.05,
+    params=starting_params,
+    partrans=pt
+)
+
+# Hyperbolic cooling
+res_hyp = mif2(P_data;
+    Nmif=50, Np=200,
+    rw_sd=rw_sd(r=0.02, K=0.02, σₚ=0.02),
+    cooling_type=:hyperbolic,
+    cooling_fraction=0.05,
+    params=starting_params,
+    partrans=pt
+)
+
+tr_geom = traces(res_geom)
+tr_hyp  = traces(res_hyp)
+
+# Build long-format DataFrame for both cooling methods
+cooling_df = vcat(
+    DataFrame(iteration=tr_geom.iteration, r=tr_geom.r, method="geometric"),
+    DataFrame(iteration=tr_hyp.iteration, r=tr_hyp.r, method="hyperbolic")
+)
+true_r_df = DataFrame(true_value=[true_params.r])
+ggplot(cooling_df) +
+    geom_line(aes(x=:iteration, y=:r, color=:method)) +
+    geom_hline(true_r_df, aes(yintercept=:true_value), linetype=:dot, color="black") +
+    labs(x="MIF2 iteration", y="r",
+         title="Effect of cooling schedule on r") +
+    theme_minimal()
+```
+
+A **faster cooling rate** (smaller `cooling_fraction`) causes the
+parameter cloud to freeze earlier, potentially getting trapped in a
+local optimum.
+A **slower cooling rate** allows longer exploration but may require
+more iterations to converge.
+
+## Local vs. Global Search
+
+### Local Search
+
+A local search starts from a single (plausible) starting point.
+It is computationally cheaper but may converge to a local optimum.
+
+```{julia}
+#| label: local-search
+local_result = mif2(P_data;
+    Nmif=100, Np=300,
+    rw_sd=rw_sd(r=0.02, K=0.02, σₚ=0.02, σₘ=0.02),
+    cooling_type=:geometric,
+    cooling_fraction=0.05,
+    params=starting_params,
+    partrans=pt
+)
+ll_local = loglik(pfilter(local_result; Np=5000))
+println("Local search log-likelihood: ", round(ll_local, digits=3))
+println("Local search MLE: ", coef(local_result))
+```
+
+### Global Search
+
+A global search runs MIF2 from multiple random starting points,
+covering a broad region of parameter space.
+This is the recommended approach for fitting real data where the
+likelihood surface may be multimodal or have a complex topology.
+
+```{julia}
+#| label: global-search
+# Define a parameter box for random starting points
+function random_start(rng::AbstractRNG)
+    (
+        r   = exp(rand(rng) * 2 - 1),       # exp(-1) to exp(1)
+        K   = exp(rand(rng) * 3 + 3),       # exp(3) to exp(6)
+        σₚ  = exp(rand(rng) * 2 - 2),       # exp(-2) to exp(0)
+        σₘ  = exp(rand(rng) * 2 - 2),
+        X₀  = exp(rand(rng) * 3 + 3),
+    )
+end
+
+n_starts = 10
+rng = MersenneTwister(42)
+
+global_results = map(1:n_starts) do i
+    sp = random_start(rng)
+    mif2(P_data;
+        Nmif=50, Np=200,
+        rw_sd=rw_sd(r=0.02, K=0.02, σₚ=0.02),
+        cooling_type=:geometric,
+        cooling_fraction=0.05,
+        params=sp,
+        partrans=pt
+    )
+end
+
+# Helper: log-mean-exp with SE
+function logmeanexp(x; se=false)
+    m = maximum(x)
+    lme = m + log(mean(exp.(x .- m)))
+    if se
+        n = length(x)
+        se_val = std(exp.(x .- m)) / (sqrt(n) * mean(exp.(x .- m)))
+        return (lme, se_val)
+    end
+    lme
+end
+
+# Evaluate likelihood at each endpoint (5 replicates × Np=1000)
+ll_table = map(global_results) do r
+    evals = [loglik(pfilter(r; Np=1000)) for _ in 1:5]
+    ll, se = logmeanexp(evals; se=true)
+    (coef(r)..., logLik=ll, logLik_se=se)
+end
+
+println("Log-likelihoods from global search:")
+for (i, row) in enumerate(ll_table)
+    println("  Run $i: ll = ", round(row.logLik, digits=2),
+            " ± ", round(row.logLik_se, digits=3))
+end
+ll_values = [row.logLik for row in ll_table]
+best_idx = argmax(ll_values)
+println("Best run: $best_idx  (ll = ", round(ll_values[best_idx], digits=3), ")")
+best_result = global_results[best_idx]
+```
+
+```{julia}
+#| label: global-trace-plot
+# Trace plots from all global search runs
+global_trace_df = vcat([
+    let tr_i = traces(r)
+        DataFrame(iteration=tr_i.iteration, r=tr_i.r, run="run $i")
+    end
+    for (i, r) in enumerate(global_results)
+]...)
+true_r_global = DataFrame(true_value=[true_params.r])
+ggplot(global_trace_df) +
+    geom_line(aes(x=:iteration, y=:r, color=:run), alpha=0.7) +
+    geom_hline(true_r_global, aes(yintercept=:true_value), linetype=:dash, color="black", linewidth=2) +
+    labs(x="MIF2 iteration", y="r", title="Global search: r traces") +
+    theme_minimal()
+```
+
+```{julia}
+#| label: pairs-plot
+# Scatter plot of final parameter values vs log-likelihood
+final_params = map(r -> coef(r), global_results)
+r_vals = [p.r for p in final_params]
+K_vals = [p.K for p in final_params]
+pairs_df = DataFrame(r=r_vals, K=K_vals, logLik=ll_values)
+ggplot(pairs_df, aes(x=:r, y=:K, color=:logLik)) +
+    geom_point(size=8) +
+    labs(x="r", y="K",
+         title="Global search endpoints (colored by log-likelihood)") +
+    theme_minimal()
+```
+
+## Summary
+
+The MIF2 algorithm provides a powerful tool for maximum likelihood
+estimation in POMP models where the likelihood is only computable via
+particle filtering.
+Key practical points:
+
+1. **Parameter transformations** are essential for efficient optimization.
+   Use log transforms for positive parameters and logit transforms for
+   $[0,1]$ parameters.
+
+2. **Perturbation sizes** of $\sim 0.02$ on the estimation scale are a
+   good default for regular (time-invariant) parameters.
+
+3. **The cooling fraction** `cooling_fraction = 0.05` (5% of the initial
+   perturbation remaining after 50 iterations) is a reasonable default.
+   Reduce it for fine-tuning; increase it for broader exploration.
+
+4. **Evaluate the log-likelihood** using a separate `pfilter` call
+   (not from the MIF2 trace) after convergence.
+
+5. **Global search** from multiple random starting points is necessary
+   for any non-trivial model to avoid local optima.
+
+## Exercises
+
+1. **Effect of particle count**: Run MIF2 with `Np = 50`, `Np = 200`,
+   and `Np = 1000`. How do the trace plots differ? How does the final
+   likelihood estimate vary?
+
+2. **Tuning the cooling schedule**: Experiment with
+   `cooling_fraction = 0.5` and `cooling_fraction = 0.01`.
+   What happens to the convergence behavior?
+
+3. **Fixing a parameter**: Suppose $\sigma_m$ is known exactly.
+   Modify the `rw_sd` call to exclude $\sigma_m$ from the search
+   (set its `rw_sd` to zero, or simply omit it).
+   Does the optimization converge faster?
+
+4. **Profile likelihood**: Fix $r$ at a grid of values from 0.05 to 0.5
+   and run MIF2 for each, optimizing over the remaining parameters.
+   Plot the profile log-likelihood as a function of $r$.
+   What is the approximate 95% confidence interval for $r$?
+
+5. **Global search analysis**: Run the global search with `n_starts = 20`.
+   Plot the final log-likelihood values against each parameter value.
+   Do all runs converge to the same MLE?
+
+6. **Run-levels**: Implement a three-level run strategy:
+   - **Level 1**: `Nmif=50`, `Np=100`, 5 starts — quick sanity check
+   - **Level 2**: `Nmif=100`, `Np=500`, 50 starts — preliminary results
+   - **Level 3**: `Nmif=200`, `Np=2000`, 200 starts — final estimates
+
+   How does the quality of the estimated MLE improve at each level?
+
+## References
+
+::: {#refs}
+:::
+
+---
+
+## Benchmarks
+
+```{julia}
+#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+b_pf = @benchmark pfilter($P_data; Np=1000, params=$true_params) samples=5 evals=1
+b_mif = @benchmark mif2($P_data; Np=100, params=$true_params,
+    rw_sd=(r=0.02, σₚ=0.02, σₘ=0.02, K=0.02),
+    cooling_fraction=0.5, Nmif=10, partrans=$pt) samples=3 evals=1
+
+bench_df = DataFrame(
+    operation = ["pfilter (Np=1000)", "mif2 (Np=100, Nmif=10)"],
+    median_ms = [median(b_pf).time / 1e6, median(b_mif).time / 1e6],
+    mean_ms = [mean(b_pf).time / 1e6, mean(b_mif).time / 1e6],
+    min_ms = [minimum(b_pf).time / 1e6, minimum(b_mif).time / 1e6],
+    language = ["Julia", "Julia"]
+)
+CSV.write("results/04_benchmarks.csv", bench_df)
+```
+
+```{julia}
+#| label: save-results
+#| output: false
+# Save MIF2 traces and MLE for cross-language comparison
+# Use the last mif2 result from the vignette if available
+mle_params = coef(result)
+mle_df = DataFrame(
+    parameter = collect(keys(mle_params)),
+    value = collect(values(mle_params)),
+    language = fill("Julia", length(mle_params))
+)
+CSV.write("results/04_mle.csv", mle_df)
+```

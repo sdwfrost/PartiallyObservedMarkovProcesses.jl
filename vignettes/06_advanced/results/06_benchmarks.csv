@@ -1,0 +1,4 @@
+operation,median_ms,mean_ms,min_ms,language
+probe (nsim=100),0.954708,1.0090164,0.938083,Julia
+trajectory,0.001584,0.0033001999999999997,0.0015,Julia
+wpfilter (Np=500),18.291875,18.491391800000002,17.987667,Julia

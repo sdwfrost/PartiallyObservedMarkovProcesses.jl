@@ -1,0 +1,2 @@
+operation,median_ms,mean_ms,min_ms,language
+simulate,0.0070625,0.020241400000000003,0.006291,Julia

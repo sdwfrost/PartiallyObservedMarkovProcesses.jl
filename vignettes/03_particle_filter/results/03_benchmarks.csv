@@ -1,0 +1,4 @@
+operation,median_ms,mean_ms,min_ms,language
+pfilter (Np=100),0.202917,0.21694170000000002,0.194791,Julia
+pfilter (Np=1000),1.991542,2.0056166,1.907291,Julia
+pfilter (Np=3000),5.925125,5.9824166,5.84525,Julia

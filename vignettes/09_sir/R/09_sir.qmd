@@ -1,0 +1,505 @@
+---
+title: "Case Study: SIR Iterated Filtering"
+subtitle: "Using the pomp R package"
+author: ""
+date: ""
+engine: knitr
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  message = FALSE,
+  warning = FALSE,
+  fig.width = 7,
+  fig.height = 4.5
+)
+set.seed(594709947L)
+```
+
+## Introduction
+
+This case study demonstrates **iterated filtering** (MIF2) for maximum likelihood estimation in POMP models, applied to a simple SIR epidemic model. The material is adapted from the book chapter *"Iterated filtering methods for Markov process epidemic models"* by Theresa Stocks (Handbook of Infectious Disease Data Analysis, Chapman & Hall/CRC).
+
+We will cover:
+
+1. Building a **stochastic SIR model** with Euler-multinomial transitions and Poisson observations.
+2. Fitting the model using **MIF2** with a global search from random starting points.
+3. Constructing **profile likelihoods** for the transmission rate $\beta$ and recovery rate $\gamma$.
+4. Computing **Monte Carlo Adjusted Profile (MCAP)** confidence intervals.
+
+## Data
+
+The data are 50 weeks of simulated epidemic cases generated from an SIR model with true parameters $\beta = 1$, $\gamma = 0.5$, and population size $N = 10{,}000$.
+
+```{r}
+library(tidyverse)
+library(pomp)
+```
+
+```{r}
+dat <- read_csv("../data/sir_sim_data.csv", show_col_types = FALSE)
+dat
+```
+
+```{r}
+dat |>
+  ggplot(aes(x = time, y = cases)) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  labs(
+    x = "Time (weeks)",
+    y = "Weekly new cases",
+    title = "Simulated SIR Outbreak"
+  ) +
+  theme_bw()
+```
+
+The epidemic peaks around week 14--15 with nearly 1000 cases per week, then declines as the susceptible pool is depleted.
+
+## Model
+
+### Stochastic SIR Process
+
+We use a standard SIR compartmental model with **Euler-multinomial** transitions:
+
+$$S \to I: \quad \text{EulerMultinom}(S,\ \beta I/N,\ \delta t)$$
+$$I \to R: \quad \text{EulerMultinom}(I,\ \gamma,\ \delta t)$$
+
+An accumulator variable $H$ tracks new infections over each observation interval. The state vector is $(S, I, R, H)$.
+
+```{r}
+sir_step <- Csnippet("
+  double rate[2];
+  double dN[2];
+  rate[0] = Beta * I / N;
+  rate[1] = gamma;
+  reulermultinom(1, S, &rate[0], dt, &dN[0]);
+  reulermultinom(1, I, &rate[1], dt, &dN[1]);
+  S += -dN[0];
+  I += dN[0] - dN[1];
+  R += dN[1];
+  H += dN[0];
+")
+```
+
+### Deterministic Skeleton
+
+The deterministic (ODE) skeleton is useful for trajectory matching:
+
+```{r}
+sir_skel <- Csnippet("
+  DS = -Beta * I / N * S;
+  DI = Beta * I / N * S - gamma * I;
+  DR = gamma * I;
+  DH = Beta * I / N * S;
+")
+```
+
+### Initial Conditions
+
+We start with a single infected individual in a fully susceptible population:
+
+```{r}
+sir_rinit <- Csnippet("
+  S = N - 1;
+  I = 1;
+  R = 0;
+  H = 0;
+")
+```
+
+### Measurement Model
+
+Observed cases follow a **Poisson** distribution with mean equal to the accumulated infections $H$:
+
+```{r}
+sir_dmeas <- Csnippet("
+  lik = dpois(cases, H, give_log);
+")
+
+sir_rmeas <- Csnippet("
+  cases = rpois(H);
+")
+```
+
+### POMP Object
+
+We assemble all components into a `pomp` object:
+
+```{r}
+params <- c(Beta = 1, gamma = 0.5, N = 10000)
+
+sir <- pomp(
+  data = dat,
+  times = "time",
+  t0 = 0,
+  rprocess = euler(sir_step, delta.t = 1/10),
+  skeleton = vectorfield(sir_skel),
+  rinit = sir_rinit,
+  dmeasure = sir_dmeas,
+  rmeasure = sir_rmeas,
+  accumvars = "H",
+  statenames = c("S", "I", "R", "H"),
+  paramnames = c("Beta", "gamma", "N"),
+  partrans = parameter_trans(log = c("Beta", "gamma")),
+  params = params
+)
+```
+
+### Quick Simulation Check
+
+```{r}
+sir |>
+  simulate(nsim = 5, format = "data.frame", include.data = TRUE) |>
+  mutate(is.data = (.id == "data")) |>
+  ggplot(aes(x = time, y = cases, group = .id, color = is.data, alpha = is.data)) +
+  geom_line() +
+  scale_color_manual(values = c("TRUE" = "red", "FALSE" = gray(0.6))) +
+  scale_alpha_manual(values = c("TRUE" = 1, "FALSE" = 0.5)) +
+  guides(color = "none", alpha = "none") +
+  labs(x = "Time (weeks)", y = "Cases", title = "Simulations (grey) vs. Data (red)") +
+  theme_bw()
+```
+
+## Trajectory Matching
+
+Before turning to the full stochastic analysis, we can quickly check that the deterministic skeleton fits the data at the true parameters:
+
+```{r}
+sir |>
+  trajectory(format = "data.frame") |>
+  ggplot(aes(x = time, y = H)) +
+  geom_line(color = "blue", linewidth = 1) +
+  geom_bar(data = dat, aes(x = time, y = cases), stat = "identity", alpha = 0.3) +
+  labs(
+    x = "Time (weeks)",
+    y = "Cases",
+    title = "Deterministic Trajectory vs. Data"
+  ) +
+  theme_bw()
+```
+
+## MIF2 Global Search
+
+We now fit the model using **iterated filtering** (MIF2). To avoid local optima, we perform a global search from multiple random starting points drawn from a hypercube over plausible parameter values.
+
+### Setup
+
+```{r}
+sir_fixed_params <- params["N"]
+
+sir_box <- rbind(
+  Beta = c(0, 2),
+  gamma = c(0, 1)
+)
+```
+
+The following code shows how the MIF2 search was performed (not evaluated here, as it is computationally intensive):
+
+```{r eval=FALSE}
+library(foreach)
+library(doParallel)
+registerDoParallel(cores = 10)
+
+mifs_global <- foreach(
+  i = 1:10, .packages = "pomp", .combine = c
+) %dopar% {
+  mif2(
+    sir,
+    Np = 1000,
+    Nmif = 100,
+    cooling.type = "geometric",
+    cooling.fraction.50 = 0.5,
+    rw.sd = rw.sd(Beta = 0.02, gamma = 0.02),
+    params = c(
+      apply(sir_box, 1, function(x) runif(1, x[1], x[2])),
+      sir_fixed_params
+    )
+  )
+}
+```
+
+### Convergence Diagnostics
+
+We load the pre-computed convergence traces from 10 independent MIF2 runs:
+
+```{r}
+traces <- read_csv("../data/sir_mif_traces.csv", show_col_types = FALSE)
+```
+
+```{r fig.height=6}
+traces |>
+  filter(iteration > 0) |>
+  select(iteration, start, loglik, Beta, gamma) |>
+  pivot_longer(cols = c(loglik, Beta, gamma), names_to = "variable", values_to = "value") |>
+  mutate(variable = factor(variable, levels = c("loglik", "Beta", "gamma"))) |>
+  ggplot(aes(x = iteration, y = value, group = start, color = factor(start))) +
+  geom_line(alpha = 0.7) +
+  facet_wrap(~variable, scales = "free_y", ncol = 1) +
+  guides(color = "none") +
+  labs(x = "MIF2 Iteration", y = "") +
+  theme_bw()
+```
+
+All 10 starts converge to similar parameter values and log-likelihoods, giving confidence that the global maximum has been found.
+
+### Likelihood Evaluation
+
+After MIF2 convergence, the log-likelihood at each final parameter vector is evaluated using particle filters with more particles:
+
+```{r}
+mif_results <- read_csv("../data/sir_mif_eval.csv", show_col_types = FALSE)
+mif_results |>
+  arrange(desc(logLik)) |>
+  select(logLik, logLik_se, Beta, gamma)
+```
+
+```{r}
+best <- mif_results |> filter(logLik == max(logLik))
+cat(sprintf("MLE: Beta = %.4f, gamma = %.4f, logLik = %.2f (SE = %.4f)\n",
+            best$Beta, best$gamma, best$logLik, best$logLik_se))
+```
+
+The MLE is close to the true parameters ($\beta = 1$, $\gamma = 0.5$), as expected for this well-identified model.
+
+## Profile Likelihoods
+
+Profile likelihoods provide confidence intervals that properly account for the nonlinear geometry of the likelihood surface. For each fixed value of the focal parameter, the remaining parameters are optimized.
+
+### Beta Profile
+
+```{r}
+prof_beta <- read_csv("../data/sir_profile_beta.csv", show_col_types = FALSE)
+prof_beta
+```
+
+### Gamma Profile
+
+```{r}
+prof_gamma <- read_csv("../data/sir_profile_gamma.csv", show_col_types = FALSE)
+prof_gamma
+```
+
+### MCAP Confidence Intervals
+
+The **Monte Carlo Adjusted Profile** (MCAP) method accounts for Monte Carlo error in the profile likelihood by using local polynomial smoothing with a quadratic correction (Ionides et al., 2017).
+
+```{r}
+mcap <- function(lp, parameter, confidence = 0.95, lambda = 0.75, Ngrid = 1000) {
+  smooth_fit <- loess(lp ~ parameter, span = lambda)
+  parameter_grid <- seq(min(parameter), max(parameter), length.out = Ngrid)
+  smoothed_loglik <- predict(smooth_fit, newdata = parameter_grid)
+  smooth_arg_max <- parameter_grid[which.max(smoothed_loglik)]
+
+  dist <- abs(parameter - smooth_arg_max)
+  included <- dist < sort(dist)[trunc(lambda * length(dist))]
+  maxdist <- max(dist[included])
+  weight <- rep(0, length(parameter))
+  weight[included] <- (1 - (dist[included] / maxdist)^3)^3
+
+  quadratic_fit <- lm(
+    lp ~ a + b,
+    weight = weight,
+    data = data.frame(lp = lp, b = parameter, a = -parameter^2)
+  )
+  b <- unname(coef(quadratic_fit)["b"])
+  a <- unname(coef(quadratic_fit)["a"])
+  m <- vcov(quadratic_fit)
+  var_b <- m["b", "b"]
+  var_a <- m["a", "a"]
+  cov_ab <- m["a", "b"]
+
+  se_mc_squared <- (1 / (4 * a^2)) * (var_b - (2 * b / a) * cov_ab + (b^2 / a^2) * var_a)
+  se_stat_squared <- 1 / (2 * a)
+  se_total_squared <- se_mc_squared + se_stat_squared
+  delta <- qchisq(confidence, df = 1) * (a * se_mc_squared + 0.5)
+  loglik_diff <- max(smoothed_loglik) - smoothed_loglik
+  ci <- range(parameter_grid[loglik_diff < delta])
+
+  list(
+    lp = lp, parameter = parameter, confidence = confidence,
+    quadratic_fit = quadratic_fit, quadratic_max = b / (2 * a),
+    smooth_fit = smooth_fit,
+    fit = data.frame(
+      parameter = parameter_grid,
+      smoothed = smoothed_loglik,
+      quadratic = predict(quadratic_fit, list(b = parameter_grid, a = -parameter_grid^2))
+    ),
+    mle = smooth_arg_max, ci = ci, delta = delta,
+    se_stat = sqrt(se_stat_squared), se_mc = sqrt(se_mc_squared), se = sqrt(se_total_squared)
+  )
+}
+```
+
+### Beta Profile Plot
+
+```{r}
+mcap_beta <- mcap(lp = prof_beta$logLik, parameter = prof_beta$Beta, lambda = 1)
+cat(sprintf("Beta: MLE = %.4f, 95%% CI = [%.4f, %.4f]\n",
+            mcap_beta$mle, mcap_beta$ci[1], mcap_beta$ci[2]))
+```
+
+```{r}
+ggplot() +
+  geom_point(
+    data = data.frame(x = mcap_beta$parameter, y = mcap_beta$lp),
+    aes(x = x, y = y), size = 2
+  ) +
+  geom_line(
+    data = mcap_beta$fit,
+    aes(x = parameter, y = smoothed), color = "grey25", linewidth = 1
+  ) +
+  geom_line(
+    data = mcap_beta$fit,
+    aes(x = parameter, y = quadratic), color = "grey50", linewidth = 0.8, linetype = "dashed"
+  ) +
+  geom_hline(
+    yintercept = max(mcap_beta$fit$smoothed, na.rm = TRUE) - mcap_beta$delta,
+    linewidth = 0.8
+  ) +
+  geom_vline(xintercept = mcap_beta$ci, linetype = "dashed", linewidth = 0.8) +
+  geom_vline(xintercept = 1.0, color = "red", linewidth = 0.8) +
+  labs(x = expression(beta), y = "Log-likelihood", title = "Profile Likelihood for Beta") +
+  coord_cartesian(ylim = c(-160, -154)) +
+  theme_bw()
+```
+
+### Gamma Profile Plot
+
+```{r}
+mcap_gamma <- mcap(lp = prof_gamma$logLik, parameter = prof_gamma$gamma, lambda = 1)
+cat(sprintf("gamma: MLE = %.4f, 95%% CI = [%.4f, %.4f]\n",
+            mcap_gamma$mle, mcap_gamma$ci[1], mcap_gamma$ci[2]))
+```
+
+```{r}
+ggplot() +
+  geom_point(
+    data = data.frame(x = mcap_gamma$parameter, y = mcap_gamma$lp),
+    aes(x = x, y = y), size = 2
+  ) +
+  geom_line(
+    data = mcap_gamma$fit,
+    aes(x = parameter, y = smoothed), color = "grey25", linewidth = 1
+  ) +
+  geom_line(
+    data = mcap_gamma$fit,
+    aes(x = parameter, y = quadratic), color = "grey50", linewidth = 0.8, linetype = "dashed"
+  ) +
+  geom_hline(
+    yintercept = max(mcap_gamma$fit$smoothed, na.rm = TRUE) - mcap_gamma$delta,
+    linewidth = 0.8
+  ) +
+  geom_vline(xintercept = mcap_gamma$ci, linetype = "dashed", linewidth = 0.8) +
+  geom_vline(xintercept = 0.5, color = "red", linewidth = 0.8) +
+  labs(x = expression(gamma), y = "Log-likelihood", title = "Profile Likelihood for Gamma") +
+  coord_cartesian(ylim = c(-160, -154)) +
+  theme_bw()
+```
+
+Both profile likelihoods include the true parameter values (red lines) within their 95% confidence intervals, confirming that the inference procedure is working correctly.
+
+## Summary
+
+| Function / Component | Description |
+|---|---|
+| `Csnippet()` | Compiled C code for model components |
+| `euler()` | Euler method process plugin with specified time step |
+| `vectorfield()` | Deterministic ODE skeleton |
+| `parameter_trans()` | Log/logit parameter transformations |
+| `mif2()` | Iterated filtering (IF2) for maximum likelihood |
+| `pfilter()` | Particle filter for likelihood evaluation |
+| `trajectory()` | Solve deterministic skeleton |
+| `simulate()` | Forward stochastic simulation |
+| `loess()` + `lm()` | MCAP smoothing and quadratic fit |
+
+## Exercises
+
+**Exercise 1 (Particle filter).**
+Use `pfilter()` to evaluate the log-likelihood at the true parameters ($\beta = 1$, $\gamma = 0.5$, $N = 10{,}000$) with $N_p = 1000$ particles. Repeat 10 times and compute the mean and standard error. Compare with the MLE log-likelihood.
+
+**Exercise 2 (Starting values).**
+Repeat the MIF2 global search with 20 random starts instead of 10. Do all starts converge to the same region? Is the MLE estimate improved?
+
+**Exercise 3 (Profile resolution).**
+The beta profile used 30 grid points between 0.9 and 1.15. Recompute the profile with 50 grid points over a wider range (0.5 to 2.0). How does this affect the MCAP confidence interval?
+
+**Exercise 4 (Negative binomial measurement).**
+Replace the Poisson measurement model with a negative binomial:
+$$\text{cases} \sim \text{NegBin}(\text{size} = 1/k,\ \mu = H)$$
+Add $k$ as an additional estimated parameter. How does this affect the log-likelihood and parameter estimates?
+
+**Exercise 5 (Trajectory matching comparison).**
+Use `traj_match()` (or `traj.match()`) to find the deterministic MLE. Compare the deterministic and stochastic MLEs. Which provides a better fit to the data?
+
+---
+
+## Benchmarks
+
+```{r}
+#| label: benchmarks
+#| message: false
+library(microbenchmark)
+
+mb <- microbenchmark(
+  simulate = simulate(sir, nsim = 1),
+  pfilter = pfilter(sir, Np = 1000),
+  times = 5
+)
+print(mb)
+
+bench_df <- data.frame(
+  operation = c("simulate", "pfilter (Np=1000)"),
+  median_ms = summary(mb)$median,
+  mean_ms = summary(mb)$mean,
+  min_ms = summary(mb)$min,
+  language = c("R", "R")
+)
+```
+
+## Julia vs R Comparison
+
+```{r}
+#| label: comparison
+#| message: false
+julia_bench <- tryCatch(
+  read.csv("../results/09_benchmarks.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_bench)) {
+  comparison <- rbind(julia_bench, bench_df)
+  cat("### Timing Comparison\n\n")
+  print(knitr::kable(comparison, digits = 2))
+} else {
+  cat("Julia benchmark results not yet available.\n")
+  cat("Run the Julia vignette first to generate results/09_benchmarks.csv\n")
+}
+```
+
+```{r}
+#| label: loglik-comparison
+#| message: false
+julia_ll <- tryCatch(
+  read.csv("../results/09_loglik.csv"),
+  error = function(e) NULL
+)
+
+if (!is.null(julia_ll)) {
+  cat("\n### Log-likelihood Comparison\n\n")
+  print(julia_ll)
+} else {
+  cat("Julia log-likelihood results not yet available.\n")
+}
+```

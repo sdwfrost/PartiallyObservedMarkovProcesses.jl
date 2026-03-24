@@ -1,0 +1,685 @@
+---
+title: "Stochastic Simulation of Dynamic Models"
+subtitle: "Using PartiallyObservedMarkovProcesses.jl"
+author: ""
+date: ""
+engine: julia
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: false
+    highlight-style: github
+  gfm:
+    toc: true
+  pdf:
+    toc: true
+---
+
+## Objectives
+
+This tutorial develops some classes of dynamic models relevant to biological systems, with a focus on infectious disease epidemiology. By the end, you should understand:
+
+1. How to represent epidemiological dynamics in terms of flows between **compartments**.
+2. How to derive both deterministic and stochastic versions of a compartmental model.
+3. How **Euler's method** is extended to simulate stochastic discrete-population models.
+4. How to build and simulate a POMP model in Julia using `PartiallyObservedMarkovProcesses.jl`.
+5. How the choice of **Euler step size** affects simulation accuracy.
+6. How to attach a **measurement model** to simulate observed data.
+
+## The SIR Compartmental Model
+
+### Model Formulation
+
+The susceptible-infected-recovered (SIR) model is a fundamental model for disease transmission dynamics. The population is divided into three compartments:
+
+- **S**: susceptible individuals (not yet infected)
+- **I**: infected and infectious individuals
+- **R**: recovered (and immune) individuals
+
+We also track **C**, an accumulator variable counting new recoveries within each observation interval. This will be used to generate simulated case reports.
+
+```
+  β·I/N        γ
+S -------> I -------> R
+                |
+                +--> C  (accumulator, reset each observation)
+```
+
+The flows between compartments are governed by:
+
+- The **force of infection**: $\mu_{SI}(t) = \beta \cdot I(t) / N$, where $\beta$ is the transmission rate and $N$ is the total population size.
+- The **recovery rate**: $\mu_{IR} = \gamma$, a constant.
+
+### Deterministic Formulation
+
+The deterministic (ODE) version of the SIR model is:
+
+$$\frac{dS}{dt} = -\beta \frac{I}{N} S$$
+
+$$\frac{dI}{dt} = \beta \frac{I}{N} S - \gamma I$$
+
+$$\frac{dR}{dt} = \gamma I$$
+
+### Stochastic Formulation
+
+For a discrete population, we model the flows $N_{SI}(t)$ (cumulative infections) and $N_{IR}(t)$ (cumulative recoveries) as continuous-time Markov chains. The per-unit-time transition probabilities are:
+
+$$\Pr[N_{SI}(t+\delta) = N_{SI}(t)+1] = \mu_{SI}(t) \cdot S(t) \cdot \delta + o(\delta)$$
+
+$$\Pr[N_{IR}(t+\delta) = N_{IR}(t)+1] = \mu_{IR} \cdot I(t) \cdot \delta + o(\delta)$$
+
+The compartment sizes then follow from the conservation equations:
+
+$$S(t) = S(0) - N_{SI}(t)$$
+
+$$I(t) = I(0) + N_{SI}(t) - N_{IR}(t)$$
+
+$$R(t) = R(0) + N_{IR}(t)$$
+
+## Euler's Method for Stochastic Simulation
+
+### Why Euler's Method?
+
+Euler's method was originally developed for numerical solution of ordinary differential equations. For a deterministic system $dx/dt = h(x)$, Euler's method approximates the solution by stepping forward in time increments of size $\delta$:
+
+$$\tilde{x}\big((k+1)\delta\big) = \tilde{x}(k\delta) + \delta \cdot h\big(\tilde{x}(k\delta)\big)$$
+
+Euler's method is appealing for our purposes because:
+
+1. It is the simplest numerical integration scheme.
+2. It extends naturally to stochastic models.
+3. With a sufficiently small step size $\delta$, it provides a good approximation to the continuous-time process.
+
+### Binomial Transitions
+
+For a stochastic SIR model, the Euler method approximates each counting process increment over a small interval $[t, t+\delta]$ with a binomial draw. The probability that a susceptible individual becomes infected in $[t, t+\delta]$ is approximately $1 - e^{-\beta I/N \cdot \delta}$, so:
+
+$$\Delta N_{SI} \sim \mathrm{Binomial}\big(S,\ 1 - e^{-\beta I/N \cdot \delta}\big)$$
+
+$$\Delta N_{IR} \sim \mathrm{Binomial}\big(I,\ 1 - e^{-\gamma \cdot \delta}\big)$$
+
+The exponential form $1 - e^{-r\delta}$ is the exact transition probability for a Poisson process with rate $r$, which ensures the probability stays in $[0,1]$ even for moderate step sizes.
+
+## Building a POMP Model in Julia
+
+### Setup
+
+```{julia}
+#| output: false
+using PartiallyObservedMarkovProcesses
+using PartiallyObservedMarkovProcesses.Examples
+using Distributions
+using DataFrames
+using TidierPlots
+```
+
+### The Pre-Built SIR Model
+
+`PartiallyObservedMarkovProcesses.jl` ships with an example SIR model that you can use immediately. The `sir()` function from the `Examples` submodule returns a simulated `PompObject` with default parameters:
+
+```{julia}
+P_example = sir()
+```
+
+This is a useful reference and a convenient starting point. We can inspect the parameters:
+
+```{julia}
+coef(P_example)
+```
+
+And the observation times:
+
+```{julia}
+times(P_example)
+```
+
+The `melt` function converts a `PompObject` to a `DataFrame` for easier inspection and plotting:
+
+```{julia}
+df_example = melt(P_example)
+first(df_example, 6)
+```
+
+### Building an SIR Model from Scratch
+
+To understand the POMP API, we now build the SIR model step by step. This process mirrors what `sir()` does internally, making the logic transparent.
+
+#### Step 1: Define Model Parameters
+
+```{julia}
+true_params = (
+    β   = 0.5,    # transmission rate
+    γ   = 0.25,   # recovery rate
+    N   = 10000,  # total population
+    ρ   = 0.3,    # reporting rate
+    k   = 10.0,   # overdispersion (negative binomial size)
+    S₀  = 0.9,    # initial fraction susceptible
+    I₀  = 0.01,   # initial fraction infectious
+    R₀  = 0.1,    # initial fraction recovered
+)
+```
+
+#### Step 2: Define the Initial State Function (`rinit`)
+
+The `rinit` function specifies the distribution of latent states at time $t_0$. It receives the parameters as keyword arguments (via the `params...` splat) and returns a `NamedTuple` of initial state values.
+
+```{julia}
+my_rinit = function (; S₀, I₀, R₀, N, _...)
+    m = Float64(N) / (Float64(S₀) + Float64(I₀) + Float64(R₀))
+    (
+        S = round(Int, m * Float64(S₀)),
+        I = round(Int, m * Float64(I₀)),
+        R = round(Int, m * Float64(R₀)),
+        C = 0,
+    )
+end
+```
+
+Note the `_...` in the argument list: this absorbs any extra parameters that `rinit` does not need, making the function robust to parameter sets with additional entries.
+
+#### Step 3: Define the Process Model (`rprocess`)
+
+The `rprocess` component simulates the latent state forward in time. We use the `euler` plugin, which wraps a step function and applies it repeatedly over each inter-observation interval.
+
+The step function receives the current state, parameters, and the step size `dt` as keyword arguments. It returns a `NamedTuple` of updated state values.
+
+```{julia}
+sir_step = function (; t, S, I, R, C, N, β, γ, dt, _...)
+    infection = rand(Binomial(S, 1 - exp(-β * I / N * dt)))
+    recovery  = rand(Binomial(I, 1 - exp(-γ * dt)))
+    (
+        S = S - infection,
+        I = I + infection - recovery,
+        R = R + recovery,
+        C = C + recovery,   # accumulate recoveries within this interval
+    )
+end
+```
+
+We then wrap the step function in the `euler` plugin, specifying the maximum step size $\delta t$:
+
+```{julia}
+my_rprocess = euler(sir_step; dt = 0.1)
+```
+
+The `euler` plugin will subdivide each inter-observation interval into steps of size at most `dt`, ensuring the numerical integration is sufficiently accurate.
+
+#### Accumulator Variables
+
+The state variable `C` is an **accumulator**: it is reset to zero at the beginning of each observation interval and accumulates new recoveries during that interval. This is how the model connects the continuous-time process to the discrete, reported case counts. We declare `C` as an accumulator by passing `accumvars = (C = 0,)` to `pomp`.
+
+#### Step 4: Define the Measurement Model (`rmeasure` and `logdmeasure`)
+
+The measurement model connects the latent states to the observations. Here, reported cases are modeled as a negative binomial random variable with mean $\rho C$ and overdispersion parameter $k$:
+
+$$\text{reports} \sim \mathrm{NegBin}\big(k,\ k / (k + \rho C)\big)$$
+
+The negative binomial distribution with size parameter $k$ and probability $p = k/(k + \mu)$ has mean $\mu = \rho C$ and variance $\mu + \mu^2/k$. Large $k$ gives approximately Poisson variation; small $k$ gives extra-Poisson (overdispersed) variation.
+
+```{julia}
+my_rmeasure = function (; ρ, k, C, _...)
+    (
+        reports = rand(NegativeBinomial(k, k / (k + ρ * C))),
+    )
+end
+
+my_logdmeasure = function (; reports, ρ, k, C, _...)
+    logpdf(NegativeBinomial(k, k / (k + ρ * C)), reports)
+end
+```
+
+#### Step 5: Assemble the POMP Object
+
+Now we assemble all components into a `PompObject` using the `pomp` constructor. The first argument is the observed data (or `nothing` if we are building a model to simulate from), followed by keyword arguments specifying the model components:
+
+```{julia}
+sir_model = pomp(
+    nothing;
+    t0          = 0.0,
+    times       = collect(1.0:1.0:90.0),
+    params      = true_params,
+    accumvars   = (C = 0,),
+    rinit       = my_rinit,
+    rprocess    = euler(sir_step; dt = 0.1),
+    rmeasure    = my_rmeasure,
+    logdmeasure = my_logdmeasure,
+)
+```
+
+## Running a Single Simulation
+
+The `simulate` function runs the model forward, calling `rinit`, `rprocess`, and `rmeasure` in sequence. It returns a matrix of `PompObject`s with dimensions `(n_params, nsim)`. With one parameter set and `nsim = 1`, this is a `1 × 1` matrix; we extract the single element using `[1]`:
+
+```{julia}
+sims = simulate(sir_model; nsim = 1, params = true_params)
+sim1 = sims[1]
+```
+
+We can extract the simulated data as a `DataFrame`:
+
+```{julia}
+df1 = melt(sim1)
+first(df1, 6)
+```
+
+Plot the single simulation:
+
+```{julia}
+ggplot(df1, aes(x = :time, y = :reports)) +
+    geom_line(color = :steelblue, linewidth = 2) +
+    labs(
+        x = "time (days)",
+        y = "reported cases",
+        title = "Single SIR Simulation"
+    ) +
+    theme_minimal()
+```
+
+## Multiple Simulations: Visualizing Stochastic Variability
+
+One of the key strengths of the POMP framework is the ability to run many stochastic simulations efficiently. Running multiple simulations reveals the **ensemble** of possible epidemic trajectories consistent with the model and parameters.
+
+```{julia}
+sims5 = simulate(sir_model; nsim = 5, params = true_params)
+```
+
+The result is a matrix of `PompObject`s with dimensions `(n_params, nsim)`. Since we use a single parameter set, it is a `1 × 5` matrix. We use `melt` with dimension names to create a stacked `DataFrame`:
+
+```{julia}
+df5 = melt(sims5, :parset, :rep)
+first(df5, 8)
+```
+
+Plot all five trajectories:
+
+```{julia}
+df5_long = vcat(
+    [begin
+        df_i = melt(sims5[i])
+        df_i[!, :sim] .= string(i)
+        df_i
+    end for i in 1:length(sims5)]...
+)
+
+ggplot(df5_long, aes(x = :time, y = :reports, color = :sim, group = :sim)) +
+    geom_line(linewidth = 1.5, alpha = 0.8) +
+    labs(
+        x = "time (days)",
+        y = "reported cases",
+        title = "Five SIR Simulations",
+        color = "simulation"
+    ) +
+    theme_minimal()
+```
+
+Run a larger ensemble to better characterize the variability:
+
+```{julia}
+sims20 = simulate(sir_model; nsim = 20, params = true_params)
+
+df20_long = vcat(
+    [begin
+        df_i = melt(sims20[i])
+        df_i[!, :sim] .= string(i)
+        df_i
+    end for i in 1:length(sims20)]...
+)
+
+ggplot(df20_long, aes(x = :time, y = :reports, group = :sim)) +
+    geom_line(color = :steelblue, linewidth = 0.8, alpha = 0.4) +
+    labs(
+        x = "time (days)",
+        y = "reported cases",
+        title = "Ensemble of 20 SIR Simulations"
+    ) +
+    guides(color = "none") +
+    theme_minimal()
+```
+
+Notice that while all trajectories follow a similar epidemic arc (rising, peaking, and declining), there is substantial variability in the **timing** and **magnitude** of the epidemic peak. This stochastic variability is a fundamental feature of disease dynamics in finite populations.
+
+### Visualizing the Latent States
+
+We can also examine the latent state trajectories (the compartment sizes), not just the observations. The `states` field contains the full state history:
+
+```{julia}
+# Extract state variables from the first simulation
+df_states = melt(sims5[1])
+println(names(df_states))
+```
+
+```{julia}
+# Build a long DataFrame with all state variables from all 5 simulations
+df_states_long = vcat(
+    [begin
+        df_i = melt(sims5[i])
+        vcat(
+            DataFrame(time = df_i.time, value = df_i.S,       variable = "S",       sim = string(i)),
+            DataFrame(time = df_i.time, value = df_i.I,       variable = "I",       sim = string(i)),
+            DataFrame(time = df_i.time, value = df_i.R,       variable = "R",       sim = string(i)),
+            DataFrame(time = df_i.time, value = df_i.reports, variable = "reports", sim = string(i)),
+        )
+    end for i in 1:length(sims5)]...
+)
+
+# Convert value to Float64 for plotting
+df_states_long[!, :value] = Float64.(df_states_long.value)
+
+ggplot(df_states_long, aes(x = :time, y = :value, group = :sim)) +
+    geom_line(alpha = 0.7) +
+    facet_wrap(:variable, scales = "free") +
+    labs(x = "time (days)") +
+    theme_minimal()
+```
+
+## Process Plugins: `euler`, `discrete_time`, and `onestep`
+
+`PartiallyObservedMarkovProcesses.jl` provides three process plugins that wrap a user-supplied step function:
+
+### `euler(stepfun; dt)`
+
+The `euler` plugin applies `stepfun` repeatedly over each inter-observation interval, using steps of size at most `dt`. The actual step size may be slightly smaller than `dt` to ensure steps divide the interval evenly. The step function receives `dt` as a keyword argument.
+
+```{julia}
+# Already used above; dt = 0.1 means up to 10 Euler steps per unit time
+rproc_euler = euler(sir_step; dt = 0.1)
+```
+
+Use `euler` when you want fine temporal resolution within an observation interval, and when the step function can handle an arbitrary `dt`.
+
+### `discrete_time(stepfun; dt = 1)`
+
+The `discrete_time` plugin applies `stepfun` once per discrete time unit of size `dt`. The step function receives `dt` as a keyword argument but is called exactly once per unit.
+
+```{julia}
+# Step function suitable for discrete_time (dt is the fixed unit)
+sir_discrete_step = function (; t, S, I, R, C, N, β, γ, dt, _...)
+    infection = rand(Binomial(S, 1 - exp(-β * I / N * dt)))
+    recovery  = rand(Binomial(I, 1 - exp(-γ * dt)))
+    (
+        S = S - infection,
+        I = I + infection - recovery,
+        R = R + recovery,
+        C = C + recovery,
+    )
+end
+
+rproc_discrete = discrete_time(sir_discrete_step; dt = 1)
+```
+
+Use `discrete_time` when the observation interval coincides with a natural time unit for the process (e.g., daily or weekly steps).
+
+### `onestep(stepfun)`
+
+The `onestep` plugin calls `stepfun` exactly once per inter-observation interval, passing the full interval length as `dt`. This is appropriate when the step function already handles variable-length intervals exactly (e.g., a tau-leaping method or an exact Gillespie-style simulator).
+
+```{julia}
+rproc_onestep = onestep(sir_discrete_step)
+```
+
+## Effect of Euler Step Size on Accuracy
+
+The Euler step size $\delta t$ controls the trade-off between computational cost and accuracy. A smaller $\delta t$ gives a better approximation to the continuous-time process but requires more computation. Let us compare simulations with different step sizes.
+
+```{julia}
+function make_sir(dt_val)
+    pomp(
+        nothing;
+        t0          = 0.0,
+        times       = collect(1.0:1.0:90.0),
+        params      = true_params,
+        accumvars   = (C = 0,),
+        rinit       = my_rinit,
+        rprocess    = euler(sir_step; dt = dt_val),
+        rmeasure    = my_rmeasure,
+        logdmeasure = my_logdmeasure,
+    )
+end
+
+dt_values = [1.0, 0.5, 0.1, 0.01]
+```
+
+```{julia}
+# Run 50 simulations for each step size
+n_sims = 50
+results = Dict{Float64, Vector{Float64}}()
+
+for dt_val in dt_values
+    model_dt = make_sir(dt_val)
+    sims_dt = vec(simulate(model_dt; nsim = n_sims, params = true_params))
+    # Extract peak infections for each run
+    peaks = Float64[maximum(melt(s).reports) for s in sims_dt]
+    results[dt_val] = peaks
+end
+```
+
+```{julia}
+# Compare distributions of peak case reports across step sizes
+df_peaks = vcat(
+    [DataFrame(peak = results[dt_val], dt = "dt = $dt_val") for dt_val in dt_values]...
+)
+
+ggplot(df_peaks, aes(x = :peak)) +
+    geom_histogram(bins = 20, alpha = 0.7) +
+    facet_wrap(:dt, scales = "free") +
+    labs(
+        x = "peak reported cases",
+        y = "count",
+        title = "Effect of Euler Step Size on Peak Case Distribution"
+    ) +
+    theme_minimal()
+```
+
+Key observations:
+- Large step sizes (e.g., $\delta t = 1.0$, one step per observation interval) can produce noticeably different results from small step sizes.
+- For this model, $\delta t = 0.1$ is typically a good balance between accuracy and speed.
+- Very small step sizes ($\delta t = 0.01$) converge to the continuous-time limit but are computationally expensive.
+- In practice, the choice of $\delta t$ should be validated by checking that results are insensitive to further reductions in step size.
+
+## The Measurement Model in Detail
+
+### Negative Binomial Reporting
+
+The measurement model connects the latent epidemic process to the observed data. The **reporting rate** $\rho$ accounts for the fact that only a fraction of cases are detected and reported. The **overdispersion parameter** $k$ captures extra-Poisson variability in the reporting process (due to, e.g., variation in surveillance effort).
+
+The model is:
+
+$$\text{reports}_t \sim \mathrm{NegBin}(k,\ p)$$
+
+where $p = k / (k + \rho C_t)$, so that $\mathbb{E}[\text{reports}_t] = \rho C_t$ and $\mathrm{Var}[\text{reports}_t] = \rho C_t + (\rho C_t)^2 / k$.
+
+```{julia}
+# Demonstrate the effect of the overdispersion parameter
+k_values = [1.0, 5.0, 10.0, 50.0]
+mean_C = 100.0  # hypothetical mean new recoveries in interval
+ρ = 0.3
+expected_reports = ρ * mean_C
+
+x_range = 0:60
+df_nb = vcat(
+    [begin
+        p_val = k_val / (k_val + ρ * mean_C)
+        probs = [pdf(NegativeBinomial(k_val, p_val), x) for x in x_range]
+        DataFrame(x = collect(x_range), probability = probs, k = "k = $k_val")
+    end for k_val in k_values]...
+)
+
+ggplot(df_nb, aes(x = :x, y = :probability, color = :k, group = :k)) +
+    geom_line(linewidth = 2) +
+    labs(
+        x = "reported cases",
+        y = "probability",
+        title = "Negative Binomial Measurement Model\n(mean = $(expected_reports), varying k)",
+        color = "k"
+    ) +
+    theme_minimal()
+```
+
+Small $k$ (e.g., $k = 1$) gives highly overdispersed (heavy-tailed) distributions; large $k$ approaches the Poisson distribution.
+
+### Evaluating the Log-Likelihood
+
+The `logdmeasure` component evaluates the log-probability of an observed value given the current state and parameters. This is essential for likelihood-based inference:
+
+```{julia}
+# Evaluate conditional log-likelihood at one time point
+C_val = 80     # hypothetical new recoveries in interval
+reports_val = 20   # observed reports
+params_eval = true_params
+
+ll = my_logdmeasure(;
+    reports = reports_val,
+    ρ = params_eval.ρ,
+    k = params_eval.k,
+    C = C_val
+)
+println("log p(reports=$reports_val | C=$C_val, ρ=$(params_eval.ρ), k=$(params_eval.k)) = $(round(ll, digits=4))")
+```
+
+## Putting It All Together: A Complete Simulation Workflow
+
+Here is a complete, self-contained workflow using the built-from-scratch SIR model:
+
+```{julia}
+# 1. Define parameters
+params = (β=0.5, γ=0.25, N=10000, ρ=0.3, k=10.0, S₀=0.9, I₀=0.01, R₀=0.1)
+
+# 2. Build the model
+model = pomp(
+    nothing;
+    t0          = 0.0,
+    times       = collect(1.0:1.0:90.0),
+    params      = params,
+    accumvars   = (C = 0,),
+    rinit       = (;S₀, I₀, R₀, N, _...) -> begin
+        m = Float64(N) / (S₀ + I₀ + R₀)
+        (S=round(Int,m*S₀), I=round(Int,m*I₀), R=round(Int,m*R₀), C=0)
+    end,
+    rprocess    = euler(
+        (;t, S, I, R, C, N, β, γ, dt, _...) -> begin
+            inf = rand(Binomial(S, 1-exp(-β*I/N*dt)))
+            rec = rand(Binomial(I, 1-exp(-γ*dt)))
+            (S=S-inf, I=I+inf-rec, R=R+rec, C=C+rec)
+        end;
+        dt = 0.1
+    ),
+    rmeasure    = (;ρ, k, C, _...) -> (reports=rand(NegativeBinomial(k, k/(k+ρ*C))),),
+    logdmeasure = (;reports, ρ, k, C, _...) -> logpdf(NegativeBinomial(k, k/(k+ρ*C)), reports),
+)
+
+# 3. Run simulations
+sims = simulate(model; nsim = 10, params = params)
+
+# 4. Visualize
+df_final = vcat(
+    [begin
+        df_i = melt(sims[i])
+        df_i[!, :sim] .= string(i)
+        df_i
+    end for i in 1:length(sims)]...
+)
+
+ggplot(df_final, aes(x = :time, y = :reports, group = :sim)) +
+    geom_line(color = :steelblue, alpha = 0.5, linewidth = 1.5) +
+    labs(
+        x = "time (days)",
+        y = "reported cases",
+        title = "SIR Model: 10 Stochastic Simulations"
+    ) +
+    guides(color = "none") +
+    theme_minimal()
+```
+
+## Exercises
+
+**Exercise 1 (Epidemic threshold).**
+The basic reproduction number for the SIR model is $R_0 = \beta / \gamma$. With the default parameters ($\beta = 0.5$, $\gamma = 0.25$), $R_0 = 2.0$.
+
+(a) Run 20 simulations with the default parameters. What fraction result in a "major" epidemic (say, more than 1000 total reported cases)?
+
+(b) Reduce $\beta$ so that $R_0 = 1.1$ and repeat. What changes?
+
+(c) Try $R_0 = 0.9$. What happens?
+
+**Exercise 2 (Initial conditions).**
+Explore the effect of the initial prevalence $I_0$.
+
+(a) Increase `I₀` from 0.01 to 0.05. How does this affect the timing of the epidemic peak?
+
+(b) What is the minimum value of `I₀` that consistently produces an epidemic (using the threshold from Exercise 1)?
+
+**Exercise 3 (Overdispersion).**
+Vary the overdispersion parameter $k$.
+
+(a) Set $k = 1$ (high overdispersion) and run 20 simulations. Compare the variability in reported cases to the default $k = 10$.
+
+(b) Set $k = 100$ (approximately Poisson). How does the distribution of peak reports change?
+
+**Exercise 4 (Euler step size).**
+Investigate the effect of the Euler step size.
+
+(a) Run 100 simulations each with `dt = 1.0`, `dt = 0.5`, `dt = 0.1`, and `dt = 0.02`. Compare the distributions of total reported cases.
+
+(b) At what step size do results stabilize? What are the computational costs?
+
+**Exercise 5 (Process plugins).**
+Compare the three process plugins.
+
+(a) Build an SIR model using `discrete_time(sir_step; dt=1)`. How do simulations differ from the `euler` version with `dt=1`?
+
+(b) When would it be appropriate to use `onestep` rather than `euler`?
+
+**Exercise 6 (Accumulator variables).**
+The `C` state is reset to zero at each observation time.
+
+(a) What would happen to the measurement model if `C` were not reset? (Hint: would `C` still equal new recoveries in the current interval?)
+
+(b) Modify the model to track cumulative infections instead of cumulative recoveries. Does this change the simulated observations? Why or why not?
+
+---
+
+## Benchmarks
+
+```{julia}
+#| label: benchmarks
+#| output: false
+using BenchmarkTools
+using CSV
+
+b_sim_01 = @benchmark simulate($sir_model; nsim=1, params=$true_params) samples=10 evals=1
+b_sim_dt = @benchmark simulate($(make_sir(0.1)); nsim=1, params=$true_params) samples=10 evals=1
+
+bench_df = DataFrame(
+    operation = ["simulate (dt=0.1)", "simulate (dt=0.1, make_sir)"],
+    median_ms = [median(b_sim_01).time / 1e6, median(b_sim_dt).time / 1e6],
+    mean_ms = [mean(b_sim_01).time / 1e6, mean(b_sim_dt).time / 1e6],
+    min_ms = [minimum(b_sim_01).time / 1e6, minimum(b_sim_dt).time / 1e6],
+    language = ["Julia", "Julia"]
+)
+CSV.write("results/02_benchmarks.csv", bench_df)
+```
+
+```{julia}
+#| label: save-results
+#| output: false
+# Save simulation summary for cross-language comparison
+sim_summary = let
+    sims = simulate(sir_model; nsim = 20, params = true_params)
+    all_df = vcat(
+        [begin
+            df_i = melt(sims[i])
+            df_i[!, :rep] .= i
+            df_i
+        end for i in 1:length(sims)]...
+    )
+    combine(groupby(all_df, :time),
+        :reports => mean => :reports_mean,
+        :reports => std => :reports_std,
+        :S => mean => :S_mean,
+        :I => mean => :I_mean
+    )
+end
+CSV.write("results/02_simulate_summary.csv", sim_summary)
+```
